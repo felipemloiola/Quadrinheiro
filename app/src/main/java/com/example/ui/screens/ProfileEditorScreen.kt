@@ -92,7 +92,7 @@ internal fun ProfileEditorScreen(profile: ReaderProfile, settings: AppSettings,
             finally { imageBusy = false }
         }
     }
-    BackHandler(onBack = onBack)
+    BackHandler(enabled = !com.example.ui.components.LocalPageBackManaged.current, onBack = onBack)
     val editorScroll = rememberLazyListState()
     val backCollapsed by rememberScrollCollapsed(editorScroll)
     val navigationGlass = rememberNavigationGlass()

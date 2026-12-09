@@ -111,7 +111,7 @@ private fun ExpandedCoverContent(url:String,title:String,source:Rect?,onClose:()
     var scale by remember(url){mutableFloatStateOf(1f)}
     var offset by remember(url){mutableStateOf(Offset.Zero)}
     var coverSize by remember { mutableStateOf(IntSize.Zero) }
-    var adjusting by remember { mutableStateOf(false) }
+    var aspect by remember(url) { mutableFloatStateOf(2f / 3f) }
     fun positionLimit(zoom: Float) = Offset(coverSize.width * (zoom - 1f) / 2f, coverSize.height * (zoom - 1f) / 2f)
     fun clamp(candidate: Offset, zoom: Float): Offset = positionLimit(zoom).let {
         Offset(candidate.x.coerceIn(-it.x, it.x), candidate.y.coerceIn(-it.y, it.y))
@@ -131,8 +131,8 @@ private fun ExpandedCoverContent(url:String,title:String,source:Rect?,onClose:()
     BoxWithConstraints(Modifier.fillMaxSize().onGloballyPositioned {viewport=it.boundsInWindow()}) {
         Box(Modifier.fillMaxSize().graphicsLayer {alpha=progress.value}
             .background(Color.Black.copy(alpha=if(reduceTransparency).96f else .72f)).clickable(onClickLabel="Fechar capa ampliada") {closing=true})
-        val width=minOf(maxWidth*.82f,maxHeight*.74f*2f/3f)
-        Box(Modifier.align(Alignment.Center).width(width).aspectRatio(2f/3f)
+        val width=minOf(maxWidth, maxHeight * aspect)
+        Box(Modifier.align(Alignment.Center).width(width).aspectRatio(aspect)
             .onSizeChanged { coverSize = it; offset = clamp(offset, scale) }
             .graphicsLayer {
                 val p=progress.value
@@ -169,26 +169,13 @@ private fun ExpandedCoverContent(url:String,title:String,source:Rect?,onClose:()
                         scale = next
                     }
                 }) {
-            BookCover(url,title,spine3d=false,contentScale=ContentScale.Fit,modifier=Modifier.fillMaxSize().clearAndSetSemantics {})
+            BookCover(url,title,spine3d=false,contentScale=ContentScale.Fit,onImageRatio={ aspect = it },modifier=Modifier.fillMaxSize().clearAndSetSemantics {})
         }
         val theme = com.example.ui.theme.LocalIOS27Theme.current
         IconButton(onClick={closing=true},modifier=Modifier.align(Alignment.TopEnd).systemBarsPadding().padding(16.dp)
             .size(48.dp).graphicsLayer { alpha = progress.value }
             .contentMaterialSurface(com.kyant.shapes.ContinuousCapsule)) {
             Icon(Icons.Default.Close,"Fechar capa",tint=theme.textPrimary)
-        }
-        Column(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(16.dp)
-            .graphicsLayer { alpha = progress.value }
-            .widthIn(max = 360.dp).contentMaterialSurface(com.kyant.shapes.ContinuousRoundedRectangle(18.dp))
-            .padding(horizontal = 12.dp)) {
-            TextButton(onClick = { adjusting = !adjusting }) {
-                Text(if (adjusting) "Ocultar ajustes" else "Ajustar ampliação", color = theme.textPrimary)
-            }
-            if (adjusting) {
-                AppleSlider(scale, ::setZoom, valueRange = 1f..5f,
-                    controlModifier = Modifier.semantics { contentDescription = "Zoom da capa" })
-                CropPositionControls(offset, positionLimit(scale), { if (!closing) offset = it }, theme.textPrimary)
-            }
         }
     }
 }

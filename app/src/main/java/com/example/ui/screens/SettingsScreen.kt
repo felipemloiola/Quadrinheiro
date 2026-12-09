@@ -255,7 +255,7 @@ fun SettingsTabScreen(
     }
 
     val isSliderActive = com.kyant.backdrop.catalog.components.SliderTouchLock.isAnySliderActive
-    val backFraction = rememberScrollEdgeFraction(listState, 24.dp)
+    val backFraction = rememberScrollEdgeFraction(listState)
     val backCollapsed by remember(backFraction) { derivedStateOf { backFraction.value >= .5f } }
     val navigationGlass = rememberNavigationGlass()
 

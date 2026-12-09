@@ -4,8 +4,9 @@ import android.content.Context
 import android.util.AtomicFile
 import com.example.model.ComicEntry
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -137,6 +138,7 @@ internal object EditorialDiscovery : ExploreEditorialSource {
     override val shelves = mutable.asStateFlow()
     private val statuses = MutableStateFlow(titles.associateWith { EditorialShelfStatus.Loading })
     override val shelfStatuses = statuses.asStateFlow()
+    private val loadMutex = Mutex()
     private val mutex = Mutex()
     private var attempted = false
 
@@ -235,77 +237,85 @@ internal object EditorialDiscovery : ExploreEditorialSource {
         }
     }
 
-    override suspend fun load(context: Context, retryShelf: String?) = mutex.withLock {
+    override suspend fun load(context: Context, retryShelf: String?) = loadMutex.withLock {
         if (attempted && retryShelf == null) return@withLock
         runCatching { File(context.filesDir, "discovery-editorial-v2.json").delete() }
         val file = AtomicFile(File(context.filesDir, "discovery-editorial-v3.json"))
-        if (mutable.value.isEmpty()) runCatching {
-            check(file.baseFile.length() <= MAX_CACHE_BYTES)
-            val bytes = file.openRead().use { it.readBytes() }
-            check(bytes.size <= MAX_CACHE_BYTES)
-            val json = JSONObject(String(bytes, Charsets.UTF_8))
-            mutable.value = selections.keys.associateWith { title ->
-                PersonalizedDiscovery.decodeCachedRecommendations(json.optString(title)).map { it.comic }
+        mutex.withLock {
+            if (mutable.value.isEmpty()) runCatching {
+                check(file.baseFile.length() <= MAX_CACHE_BYTES)
+                val bytes = file.openRead().use { it.readBytes() }
+                check(bytes.size <= MAX_CACHE_BYTES)
+                val json = JSONObject(String(bytes, Charsets.UTF_8))
+                mutable.value = selections.keys.associateWith { title ->
+                    PersonalizedDiscovery.decodeCachedRecommendations(json.optString(title)).map { it.comic }
+                }
             }
         }
         val permits = Semaphore(3)
         val engine = MultiApiSearchEngine()
-        for ((title, seeds) in selections) {
-            if (retryShelf != null && title != retryShelf) continue
-            val minSatisfied = minOf(10, (seeds.size * 3) / 4)
-            if (retryShelf == null && (mutable.value[title]?.size ?: 0) >= minSatisfied) {
-                statuses.value = statuses.value + (title to EditorialShelfStatus.Ready)
-                continue
-            }
-            statuses.value = statuses.value + (title to EditorialShelfStatus.Loading)
-            val existingKeys = mutable.value[title].orEmpty()
-                .map { PortugueseComicTranslator.canonicalWorkKey(it.displayTitle) }
-                .toHashSet()
-            val pendingSeeds = seeds.filter { seed ->
-                PortugueseComicTranslator.canonicalWorkKey(seed) !in existingKeys
-            }
-            var receivedAnswer = false
-            for (wave in pendingSeeds.chunked(6)) {
-                val results = coroutineScope {
-                    wave.map { seed -> async {
-                        permits.withPermit {
-                            var best: ComicEntry? = null
-                            var answered = false
-                            try {
-                                answered = withTimeoutOrNull(9500) {
-                                    engine.searchForUser(
-                                        originalTitles[seed] ?: seed,
-                                        searchLanguage = "PT",
-                                        provider = "MULTI",
-                                        hdCovers = true
-                                    ).collect { batch ->
-                                        best = select(seed, listOfNotNull(best) + batch)
-                                    }
-                                    true
-                                } == true
-                            } catch (cancel: CancellationException) { throw cancel }
-                            catch (_: Exception) { /* Other editorial selections remain usable. */ }
-                            best to answered
+        coroutineScope {
+            for ((title, seeds) in selections) launch {
+                if (retryShelf != null && title != retryShelf) return@launch
+                val minSatisfied = minOf(10, (seeds.size * 3) / 4)
+                if (retryShelf == null && (mutable.value[title]?.size ?: 0) >= minSatisfied) {
+                    statuses.update { it + (title to EditorialShelfStatus.Ready) }
+                    return@launch
+                }
+                statuses.update { it + (title to EditorialShelfStatus.Loading) }
+                val existingKeys = mutable.value[title].orEmpty()
+                    .map { PortugueseComicTranslator.canonicalWorkKey(it.displayTitle) }
+                    .toHashSet()
+                val pendingSeeds = seeds.filter { seed ->
+                    PortugueseComicTranslator.canonicalWorkKey(seed) !in existingKeys
+                }
+                var receivedAnswer = false
+                for (wave in pendingSeeds.chunked(6)) {
+                    coroutineScope {
+                        val requests = wave.map { seed -> async {
+                            permits.withPermit {
+                                var best: ComicEntry? = null
+                                var answered = false
+                                try {
+                                    answered = withTimeoutOrNull(9500) {
+                                        engine.searchForUser(
+                                            originalTitles[seed] ?: seed,
+                                            searchLanguage = "PT",
+                                            provider = "MULTI",
+                                            hdCovers = true
+                                        ).collect { batch ->
+                                            best = select(seed, listOfNotNull(best) + batch)
+                                        }
+                                        true
+                                    } == true
+                                } catch (cancel: CancellationException) { throw cancel }
+                                catch (_: Exception) { /* Other editorial selections remain usable. */ }
+                                best to answered
+                            }
+                        } }
+                        for (request in requests) {
+                            val (entry, answered) = request.await()
+                            receivedAnswer = receivedAnswer || answered
+                            if (entry != null) mutex.withLock {
+                                val current = mutable.value[title].orEmpty()
+                                val candidates = current + entry
+                                if (current.size < 48 &&
+                                    CatalogSearchPolicy.deduplicateByCanonicalWork(candidates, "PT").size > current.size
+                                ) {
+                                    mutable.value = mutable.value + (title to candidates)
+                                }
+                            }
                         }
-                    } }.awaitAll()
+                    }
                 }
-                receivedAnswer = receivedAnswer || results.any { it.second }
-                val entries = results.mapNotNull { it.first }
-                if (entries.isNotEmpty()) {
-                    val merged = CatalogSearchPolicy.deduplicateByCanonicalWork(
-                        mutable.value[title].orEmpty() + entries,
-                        "PT"
-                    )
-                    mutable.value = mutable.value + (title to merged)
+                val status = when {
+                    !mutable.value[title].isNullOrEmpty() -> EditorialShelfStatus.Ready
+                    receivedAnswer -> EditorialShelfStatus.Empty
+                    else -> EditorialShelfStatus.Failed
                 }
+                statuses.update { it + (title to status) }
+                if (status == EditorialShelfStatus.Ready) mutex.withLock { persistCache(file) }
             }
-            val status = when {
-                !mutable.value[title].isNullOrEmpty() -> EditorialShelfStatus.Ready
-                receivedAnswer -> EditorialShelfStatus.Empty
-                else -> EditorialShelfStatus.Failed
-            }
-            statuses.value = statuses.value + (title to status)
-            if (status == EditorialShelfStatus.Ready) persistCache(file)
         }
         if (retryShelf == null) attempted = true
     }

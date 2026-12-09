@@ -983,6 +983,7 @@ fun BookCover(
     spine3d: Boolean = true,
     modifier: Modifier = Modifier,
     contentScale: ContentScale = ContentScale.Crop,
+    onImageRatio: ((Float) -> Unit)? = null,
     overlayContent: @Composable BoxScope.() -> Unit = {}
 ) {
     if (LocalHomeSkeleton.current != null) { HomeSkeletonBlock(modifier); return }
@@ -1105,7 +1106,13 @@ fun BookCover(
                 model = imageRequest,
                 contentDescription = title,
                 contentScale = contentScale,
-                onSuccess = { isImageLoaded = true },
+                onSuccess = { result ->
+                    isImageLoaded = true
+                    val image = result.result.drawable
+                    if (image.intrinsicWidth > 0 && image.intrinsicHeight > 0) {
+                        onImageRatio?.invoke(image.intrinsicWidth.toFloat() / image.intrinsicHeight)
+                    }
+                },
                 onError = {
                     if(com.example.BuildConfig.DEBUG) android.util.Log.d("CoverLoad",
                         it.result.throwable.javaClass.simpleName + ":" + (it.result.throwable.cause?.javaClass?.simpleName ?: ""))
@@ -1744,17 +1751,19 @@ fun LiquidGlassSegmentedControl(
             val still = currentStatic
             fun invalidated() = currentOptions != options || currentRtl != directionIsRtl ||
                 currentStatic != still || latestSelection != originalSelection || gestureVersion != version
-            fun follow(x: Float) {
+            fun follow(x: Float, animate: Boolean = false) {
                 val value = geometry.fingerValue(x, size.width.toFloat(), inset.toPx(), options.size, directionIsRtl)
                 pointerValue = value.roundToInt()
-                if (!still) dragIndicator.updateValue(value)
+                if (!still) {
+                    if (animate) dragIndicator.animateToValue(value)
+                    else dragIndicator.updateValue(value)
+                }
             }
             var committed = false
             var x = down.position.x
             try {
                 if (!canScroll) {
                     if (!still) dragIndicator.press()
-                    follow(x)
                 }
                 // A quick swipe can still scroll. Once the hold is claimed, consume movement and up.
                 val claim = withTimeoutOrNull(180L) {
@@ -1775,7 +1784,6 @@ fun LiquidGlassSegmentedControl(
                             if (horizontal) finger.consume()
                             return@withTimeoutOrNull horizontal
                         }
-                        if (!canScroll && !invalidated()) follow(x)
                     }
                     @Suppress("UNREACHABLE_CODE")
                     false
@@ -1785,14 +1793,17 @@ fun LiquidGlassSegmentedControl(
                 holding = acceptsSelection
                 if (acceptsSelection) {
                     if (canScroll && !still) dragIndicator.press()
-                    follow(x)
+                    follow(x, animate = claim == null)
                 }
                 while (true) {
                     val event = awaitPointerEvent(PointerEventPass.Initial)
                     val finger = event.changes.firstOrNull { it.id == down.id } ?: break
                     if (finger.isConsumed || event.changes.any { it.id != down.id && it.pressed }) break
                     acceptsSelection = acceptsSelection && !invalidated()
-                    if (acceptsSelection) follow(finger.position.x)
+                    if (acceptsSelection && finger.position.x != x) {
+                        x = finger.position.x
+                        follow(x)
+                    }
                     finger.consume()
                     if (!finger.pressed) {
                         if (acceptsSelection) {
@@ -1806,7 +1817,11 @@ fun LiquidGlassSegmentedControl(
                 }
             } finally {
                 if (!still) {
-                    if (!committed && pointerValue >= 0) dragIndicator.animateToValue(latestSelection.toFloat())
+                    if (!committed && (!canScroll || pointerValue >= 0) &&
+                        dragIndicator.targetValue != latestSelection.toFloat()
+                    ) {
+                        dragIndicator.animateToValue(latestSelection.toFloat())
+                    }
                     dragIndicator.release()
                 }
                 pointerValue = -1
@@ -1816,33 +1831,36 @@ fun LiquidGlassSegmentedControl(
     }
 
     Box(modifier.fillMaxWidth().selectableGroup().padding(horizontal = sideSpace, vertical = verticalSpace)) {
+        val pressProgress = {
+            if (staticFeedback) 0f else if (forceLensPreview && pointerValue < 0) 1f
+            else indicator.pressProgress
+        }
         // Export the track material alone. The pressed lens must never sample the labels.
         val trackMaterial = if (glass) rememberLayerBackdrop() else null
         val track = if (glass) Modifier.drawBackdrop(
             exportedBackdrop = trackMaterial,
             backdrop = backdrop,
             shape = { ContinuousCapsule },
-            effects = { vibrancy(); blur(8.dp.toPx()) },
-            onDrawSurface = { drawRect(trackColor.copy(alpha = .45f)) }
+            effects = { vibrancy(); blur(5.dp.toPx()) },
+            layerBlock = if (staticFeedback) null else ({
+                val press = pressProgress()
+                val expansion = geometry.TRACK_PRESS_EXPAND_DP.dp.toPx()
+                scaleX = geometry.computeTrackScaleX(size.width, expansion, press)
+                scaleY = geometry.computeTrackScaleY(size.height, expansion, press)
+            }),
+            onDrawSurface = { drawRect(trackColor.copy(alpha = lerp(.45f, .24f, pressProgress()))) }
         ) else Modifier.background(trackColor, ContinuousCapsule)
 
         val lensBackdrop = if (trackMaterial != null) rememberCombinedBackdrop(backdrop, trackMaterial) else null
         Box(Modifier.fillMaxWidth().then(gesture)) {
-            Box(Modifier.matchParentSize().padding(vertical = touchToTrack).graphicsLayer {
-                if (!staticFeedback) {
-                    val press = if (forceLensPreview && pointerValue < 0) 1f else indicator.pressProgress
-                    val expansion = geometry.TRACK_PRESS_EXPAND_DP.dp.toPx()
-                    scaleX = geometry.computeTrackScaleX(size.width, expansion, press)
-                    scaleY = geometry.computeTrackScaleY(size.height, expansion, press)
-                }
-            }.then(track))
+            Box(Modifier.matchParentSize().padding(vertical = touchToTrack).then(track))
             Box(Modifier.matchParentSize().padding(horizontal = inset, vertical = touchToTrack + inset)) {
                 val shape = ContinuousCapsule
                 val thumb = if (lensBackdrop != null) Modifier.drawBackdrop(
                     backdrop = lensBackdrop,
                     shape = { shape },
                     effects = {
-                        val press = if (forceLensPreview && !staticFeedback) 1f else indicator.pressProgress
+                        val press = pressProgress()
                         if (settings.enableLensRefraction && settings.edgeRefraction) lens(
                             lerp(5.dp.toPx(), 12.dp.toPx(), press) * settings.glassIntensity,
                             lerp(8.dp.toPx(), 20.dp.toPx(), press) * settings.glassIntensity,
@@ -1850,6 +1868,7 @@ fun LiquidGlassSegmentedControl(
                             chromaticAberration = settings.enableChromaticAberration
                         )
                     },
+                    highlight = { adaptiveGlassHighlight(isLight = isLight, alpha = lerp(.35f, 1f, pressProgress())) },
                     layerBlock = if (staticFeedback) null else ({
                         val index = indicator.value.coerceIn(0f, tabs.lastIndex.toFloat())
                         val preview = forceLensPreview && pointerValue < 0
@@ -1864,8 +1883,7 @@ fun LiquidGlassSegmentedControl(
                             dampedY, indicator.velocity).coerceAtMost(allowedY)
                     }),
                     onDrawSurface = {
-                        val press = if (forceLensPreview && !staticFeedback) 1f else indicator.pressProgress
-                        drawRect(selectionColor.copy(alpha = .12f + .07f * press))
+                        drawRect(selectionColor.copy(alpha = lerp(.14f, .08f, pressProgress())))
                     }
                 ) else Modifier.drawBehind {
                     drawRoundRect(selectionColor.copy(alpha = if (pointerValue >= 0) .23f else .14f),
@@ -1885,7 +1903,7 @@ fun LiquidGlassSegmentedControl(
                         reveal.bringIntoView()
                     }
                     Row(
-                        Modifier.weight(1f).heightIn(min = touchHeight).clip(ContinuousCapsule)
+                        Modifier.weight(1f).heightIn(min = touchHeight)
                             .then(if (reveal == null) Modifier else Modifier.bringIntoViewRequester(reveal)
                                 .onFocusChanged { if (it.isFocused) scope.launch { reveal.bringIntoView() } })
                             .selectable(
@@ -1910,9 +1928,9 @@ fun LiquidGlassSegmentedControl(
                                 fontWeight = FontWeight.Medium,
                                 textAlign = androidx.compose.ui.text.style.TextAlign.Center
                             ),
-                            maxLines = if (scrollableLabels) 1 else 2,
+                            maxLines = if (scrollableLabels) 1 else Int.MAX_VALUE,
                             softWrap = !scrollableLabels,
-                            overflow = TextOverflow.Ellipsis
+                            overflow = TextOverflow.Clip
                         )
                     }
                 }

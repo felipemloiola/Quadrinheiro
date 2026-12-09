@@ -96,7 +96,6 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.font.FontWeight
@@ -875,7 +874,6 @@ fun ShelfLibraryTab(
     onChangeShelfSection: (String) -> Unit = {},
     onChangeShelfStatus: (String) -> Unit,
     onChangeShelfGenre: (String) -> Unit,
-    onToggleShelfLayout: () -> Unit,
     onChangeShelfLayout: (String) -> Unit = {},
     onChangeShelfSort: (String) -> Unit,
     onChangeShelfFilterQuery: (String) -> Unit,
@@ -891,94 +889,21 @@ fun ShelfLibraryTab(
     curationViewModel: com.example.viewmodel.QuadrinheiroViewModel = androidx.lifecycle.viewmodel.compose.viewModel(),
     backLabel: String = "Perfil"
 ) {
-    val headerMaterials = LocalAppleMaterials.current
-    val backCollapsed by rememberScrollCollapsed(listState)
     val backFraction = rememberScrollEdgeFraction(listState)
     val navigationGlass = rememberNavigationGlass()
     val libraryHeader: @Composable () -> Unit = {
-        Column(Modifier.fillMaxWidth().padding(top = 64.dp, bottom = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            val s = headerMaterials.scheme
-            BoxWithConstraints(Modifier.fillMaxWidth().padding(bottom = 14.dp)) {
-                val titleWidth = 144.dp * androidx.compose.ui.platform.LocalDensity.current.fontScale
-                val inlineControls = shelfSection == "shelf" && maxWidth >= 212.dp + titleWidth
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                    maxItemsInEachRow = if (inlineControls) 2 else 1
-                ) {
-                    Column(if (inlineControls) Modifier.weight(1f) else Modifier.fillMaxWidth()) {
-                        Text(
-                            text = when (shelfSection) {
-                                "shelf" -> "Acervo catalogado"
-                                "lists" -> "Suas coleções"
-                                else -> "Registro cronológico"
-                            },
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = s.textSecondary
-                        )
-                        Text(
-                            text = "Biblioteca",
-                            fontSize = 28.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = s.textPrimary,
-                            letterSpacing = (-0.5).sp,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-
-                    if (shelfSection == "shelf") {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            AppleMenuPicker(
-                                modifier = Modifier.widthIn(max = 144.dp),
-                                value = shelfSort,
-                                onChange = onChangeShelfSort,
-                                options = listOf(
-                                    SegmentOption("RECENT", "Mais Recentes", Icons.Default.Schedule),
-                                    SegmentOption("RATING", "Melhor Avaliação", Icons.Default.Star),
-                                    SegmentOption("TITLE", "Título (A–Z)", Icons.AutoMirrored.Filled.MenuBook),
-                                    SegmentOption("YEAR", "Ano de Lançamento", Icons.Default.CalendarMonth)
-                                )
-                            )
-
-                            val (modeLabel, nextModeLabel) = when (shelfLayout) {
-                                "grid" -> "Grade" to "Lista"
-                                "list" -> "Lista" to "Sequências"
-                                else -> "Sequências" to "Grade"
-                            }
-                            Box(
-                                modifier = Modifier.size(48.dp)
-                                    .semantics {
-                                        contentDescription = "Apresentação da estante"
-                                        stateDescription = modeLabel
-                                    }
-                                    .clickable(role = Role.Button, onClickLabel = "Mostrar $nextModeLabel", onClick = onToggleShelfLayout),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Box(Modifier.size(36.dp).liquidGlassNavSurface(CircleShape, elevation = 6.dp),
-                                    contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = when (shelfLayout) {
-                                            "grid" -> Icons.AutoMirrored.Filled.FormatListBulleted
-                                            "list" -> LucideIcons.Layers
-                                            else -> Icons.Default.GridView
-                                        },
-                                        contentDescription = null,
-                                        tint = s.textPrimary,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            HorizontalDivider(color = headerMaterials.dividerColor, thickness = 0.5.dp)
-
+        Column(
+            Modifier.fillMaxWidth().padding(top = 76.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            Text(
+                text = "Biblioteca",
+                fontSize = 32.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = (-0.5).sp,
+                color = LocalAppleMaterials.current.scheme.textPrimary,
+                modifier = Modifier.semantics { heading() }
+            )
             AppleSegmentedPicker(
                 value = shelfSection,
                 onChange = onChangeShelfSection,
@@ -1099,70 +1024,75 @@ fun ShelfLibraryTab(
             contentPadding = PaddingValues(
                 start = 16.dp,
                 end = 16.dp,
-                top = 12.dp,
                 bottom = 88.dp
             ),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             item(key = "library-header", contentType = "header") { libraryHeader() }
             if (shelfSection == "shelf") {
-                // Segmented Picker + Filter TextField + Genre Pills
                 item(key = "shelf-filter-controls", contentType = "shelf_filters") {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                AppleSegmentedPicker(
-                    value = shelfStatus,
-                    onChange = onChangeShelfStatus,
-                    options = listOf(
-                        SegmentOption("ALL", "Todos (${comics.size})"),
-                        SegmentOption("READ", "Lidos (${statusCounts.first})"),
-                        SegmentOption("READING", "Lendo (${statusCounts.second})"),
-                        SegmentOption("WANT_TO_READ", "Fila (${statusCounts.third})")
-                    )
-                )
+                        AppleTextField(
+                            value = shelfFilterQuery,
+                            onChange = onChangeShelfFilterQuery,
+                            placeholder = "Buscar na Biblioteca",
+                            leadingIcon = Icons.Default.Search,
+                            capsuleSearch = true
+                        )
 
-                AppleTextField(
-                    value = shelfFilterQuery,
-                    onChange = onChangeShelfFilterQuery,
-                    placeholder = "Filtrar na sua Biblioteca por título, autor ou editora...",
-                    leadingIcon = Icons.Default.Search,
-                    useContentMaterial = true
-                )
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    CuratedCatalog.shelfGenres.forEach { g ->
-                        val selected = shelfGenre == g
-                        Box(
-                            modifier = Modifier
-                                .then(
-                                    if (selected) {
-                                        Modifier
-                                            .clip(RoundedCornerShape(999.dp))
-                                            .background(s.accentBg)
-                                    } else {
-                                        Modifier.contentMaterialSurface(RoundedCornerShape(999.dp), elevation = 2.dp)
-                                    }
-                                )
-                                .clickable { onChangeShelfGenre(g) }
-                                .padding(horizontal = 14.dp, vertical = 6.dp)
-                        ) {
-                            Text(
-                                text = g,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = if (selected) s.accentText else s.textPrimary
+                        AppleSegmentedPicker(
+                            value = shelfStatus,
+                            onChange = onChangeShelfStatus,
+                            options = listOf(
+                                SegmentOption("ALL", "Todos (${comics.size})"),
+                                SegmentOption("READ", "Lidos (${statusCounts.first})"),
+                                SegmentOption("READING", "Lendo (${statusCounts.second})"),
+                                SegmentOption("WANT_TO_READ", "Fila (${statusCounts.third})")
                             )
+                        )
+
+                        val genreShape = RoundedCornerShape(999.dp)
+                        val genreSurface = LocalIOS27Theme.current.bgSecondary
+                        Row(
+                            modifier = Modifier.fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                                .selectableGroup(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            CuratedCatalog.shelfGenres.forEach { genre ->
+                                val selected = shelfGenre == genre
+                                Box(
+                                    modifier = Modifier.heightIn(min = 48.dp).widthIn(min = 48.dp)
+                                        .selectable(selected, role = Role.RadioButton) { onChangeShelfGenre(genre) },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = genre,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = if (selected) s.accentText else s.textPrimary,
+                                        modifier = Modifier.clip(genreShape)
+                                            .background(if (selected) s.accentBg else genreSurface)
+                                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                                    )
+                                }
+                            }
                         }
+
+                        AppleMenuPicker(
+                            value = shelfSort,
+                            onChange = onChangeShelfSort,
+                            options = listOf(
+                                SegmentOption("RECENT", "Mais Recentes", Icons.Default.Schedule),
+                                SegmentOption("RATING", "Melhor Avaliação", Icons.Default.Star),
+                                SegmentOption("TITLE", "Título (A–Z)", Icons.AutoMirrored.Filled.MenuBook),
+                                SegmentOption("YEAR", "Ano de Lançamento", Icons.Default.CalendarMonth)
+                            )
+                        )
+                        ShelfLayoutPicker(shelfLayout, onChangeShelfLayout)
                     }
                 }
-
-                ShelfLayoutPicker(shelfLayout, onChangeShelfLayout)
-            }
-        }
 
         if (filteredShelf.isEmpty()) {
             item(key = "shelf-empty-state", contentType = "empty_state_card") {
@@ -1596,7 +1526,7 @@ fun ShelfLibraryTab(
         SettingsBackButton(
             onBackToProfile,
             modifier = Modifier.align(Alignment.TopStart).padding(start = 16.dp, top = 12.dp),
-            collapsed = backCollapsed, collapseFraction = { backFraction.value },
+            collapseFraction = { backFraction.value },
             backdrop = navigationGlass.backdrop, label = backLabel
         )
     }

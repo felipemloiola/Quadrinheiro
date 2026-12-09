@@ -84,9 +84,9 @@ internal fun RetainedGlassMenu(state: LiquidGlassMenuHostState, backdrop: Backdr
     }
     SideEffect { if (active != null) retained = active }
     LaunchedEffect(active?.id) {
-        hovered = null
-        drag = Offset.Zero
         if (active != null) {
+            hovered = null
+            drag = Offset.Zero
             retained = active
             state.morphingMenuId = active.id
             if (motion.reduced) {
@@ -225,14 +225,13 @@ internal fun RetainedGlassMenu(state: LiquidGlassMenuHostState, backdrop: Backdr
                 }
                 val local = point - hostOrigin - Offset(left.toFloat(), top.toFloat())
                 val contentY = local.y + menuScroll.value
-                hovered = if (local.x in 0f..width.toFloat() && local.y in 0f..height.toFloat()) {
+                val hit = if (local.x in 0f..width.toFloat() && local.y in 0f..height.toFloat()) {
                     rowOffsetsPx.indices.firstOrNull { i -> contentY >= rowOffsetsPx[i] && contentY < rowOffsetsPx[i] + rowHeightsPx[i] }
                 } else null
-                hovered?.let { triggerCandidate = it }
-                drag = if (released) Offset.Zero else point - Offset(source.center.x.toFloat(), source.center.y.toFloat())
+                hit?.let { hovered = it; triggerCandidate = it }
+                if (!released) drag = point - Offset(source.center.x.toFloat(), source.center.y.toFloat())
                 if (released) {
-                    val chosen = if (request.selectionMenu) triggerCandidate else hovered
-                    hovered = null
+                    val chosen = if (request.selectionMenu) triggerCandidate else hit
                     triggerCandidate = null
                     if (chosen == null) state.dismissMenu(request.id) else choose(chosen)
                 }

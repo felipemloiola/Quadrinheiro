@@ -316,8 +316,13 @@ fun ReaderProfileScreen(comics: List<ComicEntry>, profile: ReaderProfile, settin
             searchLoading = false
         }
     }
-    if (editorOpen) {
-        Box(Modifier.statusBarsPadding()) {
+    AppPageTransition(
+        page = AppPage(if (editorOpen) "profileEditor" else "profile", null, null, false),
+        backEnabled = editorOpen,
+        onBack = { editorOpen = false }
+    ) { page ->
+    if (page.tab == "profileEditor") {
+        Box(Modifier.fillMaxSize().background(theme.bgPrimary).statusBarsPadding()) {
             ProfileEditorScreen(
                 profile, settings, { editorOpen = false }, onCommitProfile, onHandleChange, handleFeedback,
                 onEditFavorite = ::openFavorite, favoriteSlotModifier = favoriteSlotModifier
@@ -542,6 +547,7 @@ fun ReaderProfileScreen(comics: List<ComicEntry>, profile: ReaderProfile, settin
                 }
             }
         }
+    }
     }
     if (editSlot >= 0 && slotMenu) {
         val slot = editSlot

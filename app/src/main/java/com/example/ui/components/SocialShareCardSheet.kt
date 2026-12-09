@@ -1431,7 +1431,7 @@ fun SocialShareCardSheetModal(
                 verticalArrangement = Arrangement.spacedBy(12.dp)) {
             // Grabber superior
             Box(
-                modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp).then(shareSheet.dragModifier)
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).then(shareSheet.dragModifier)
                     .testTag("social_share_grabber").padding(vertical = 8.dp),
                 contentAlignment = Alignment.Center
             ) {

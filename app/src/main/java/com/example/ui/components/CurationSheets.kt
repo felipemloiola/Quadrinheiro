@@ -307,7 +307,8 @@ internal fun CurationSheet(title: String, onClose: () -> Unit, busy: Boolean=fal
 
 @Composable
 internal fun Modifier.editorialSheetBody(): Modifier =
-    padding(horizontal = 12.dp)
+    background(LocalIOS27Theme.current.bgPrimary)
+        .padding(horizontal = 12.dp)
         .clip(RoundedCornerShape(14.dp))
         .background(LocalIOS27Theme.current.bgPrimary)
 

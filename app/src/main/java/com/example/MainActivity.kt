@@ -622,6 +622,9 @@ fun QuadrinheiroApp(
         // SINGLE_PASS_APP_BACKDROPS_V16: retain all rendering recipes; reuse recorded content.
         val backgroundBackdrop = rememberLayerBackdrop()
         val mainContentBackdrop = rememberLayerBackdrop()
+        val profileBackdrop = com.kyant.backdrop.backdrops.rememberCanvasBackdrop {
+            drawRect(themeColors.bgPrimary)
+        }
 
         // HQ com status "Lendo" ativa. Se não houver nenhuma HQ com status READING, currentlyReadingComic é null.
         val currentlyReadingComic = featuredReadingItem
@@ -729,10 +732,16 @@ fun QuadrinheiroApp(
                                 .widthIn(max = 600.dp)
                                 .align(Alignment.TopCenter)
                         ) {
+                            val activePage = com.example.ui.components.AppPage(activeTab, settingsSubPage, settingsParentPage, isStatisticsOpen)
                             com.example.ui.components.AppPageTransition(
-                                page = com.example.ui.components.AppPage(activeTab, settingsSubPage, settingsParentPage, isStatisticsOpen),
+                                page = activePage,
                                 backEnabled = socialShareRequest == null && selectedComic == null && infoModalComic == null &&
                                     !showManualModal && !isSidebarOpen && !(activeTab == "shelf" && shelfSection != "shelf"),
+                                backPage = if (activeTab == "shelf" && shelfOpenedFromRecent) {
+                                    com.example.ui.components.AppPage("home", null, null, false)
+                                } else {
+                                    activePage.backDestination
+                                },
                                 onBack = {
                                     when {
                                         isStatisticsOpen -> viewModel.closeReadingStatistics()
@@ -754,8 +763,12 @@ fun QuadrinheiroApp(
                                 val settingsSubPage = page.settings
                                 val settingsParentPage = page.parent
                                 val isStatisticsOpen = page.statistics
+                                val isProfile = activeTab == "profile" && !isStatisticsOpen
+                                CompositionLocalProvider(
+                                    LocalLiquidGlassBackdrop provides if (isProfile) profileBackdrop else backgroundBackdrop
+                                ) {
                                 Box(Modifier.fillMaxSize().then(
-                                    if (activeTab == "profile" && !isStatisticsOpen) Modifier
+                                    if (isProfile) Modifier.background(themeColors.bgPrimary)
                                     else Modifier.windowInsetsPadding(WindowInsets.statusBars)
                                 )) {
                                 if (isStatisticsOpen) {
@@ -843,7 +856,6 @@ fun QuadrinheiroApp(
                                         },
                                         onChangeShelfStatus = viewModel::setShelfStatus,
                                         onChangeShelfGenre = viewModel::setShelfGenre,
-                                        onToggleShelfLayout = viewModel::toggleShelfLayout,
                                         onChangeShelfLayout = viewModel::setShelfLayout,
                                         onChangeShelfSort = viewModel::setShelfSort,
                                         onChangeShelfFilterQuery = viewModel::setShelfFilterQuery,
@@ -966,6 +978,7 @@ fun QuadrinheiroApp(
                                         onSelectSavedComic = { viewModel.selectComicForSheet(it) },
                                         onOpenComicInfoModal = { viewModel.openInfoSynopsisModal(it) }
                                     )
+                                }
                                 }
                                 }
                             }

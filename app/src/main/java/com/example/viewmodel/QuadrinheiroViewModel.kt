@@ -1697,6 +1697,7 @@ class QuadrinheiroViewModel(
         }
 
         if (nextTab == "settings") {
+            scrollMemory["settings:root"] = 0 to 0
             _settingsSubPage.value = null
             _settingsParentPage.value = null
             savedStateHandle["settingsSubPage"] = null

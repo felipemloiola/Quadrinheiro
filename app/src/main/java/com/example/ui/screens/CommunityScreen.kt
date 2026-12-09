@@ -18,6 +18,7 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.*
@@ -43,7 +44,9 @@ internal fun CommunityScreen(
     profile: ReaderProfile,
     onLogin: () -> Unit,
     comic: ComicEntry? = null,
-    listState: LazyListState = rememberLazyListState()
+    listState: LazyListState = rememberLazyListState(),
+    feedModifier: Modifier = Modifier,
+    topPadding: Dp = 0.dp
 ) {
     val context = LocalContext.current
     val storage = remember { SafeStorage(context) }
@@ -51,7 +54,7 @@ internal fun CommunityScreen(
     val uid = repo?.activeAccountUid()
     val t = LocalIOS27Theme.current
     if (repo == null || uid == null) {
-        Column(Modifier.fillMaxWidth().padding(24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        Column(Modifier.fillMaxWidth().then(feedModifier).padding(top = topPadding).padding(24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             SectionHeading("Histórias para conversar", "Entre para ver avaliações, publicar resenhas e conversar com outros leitores.")
             TextButton(onClick = onLogin) { Text("Entrar", color = t.accent) }
         }; return
@@ -128,7 +131,7 @@ internal fun CommunityScreen(
             if (cached == null || cached.revision != publicationRevision) load(true)
             else { cursor = cached.page.cursor; more = cached.page.hasMore }
         }
-        LazyColumn(Modifier.fillMaxSize().testTag("community_feed"), state = listState, contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 208.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        LazyColumn(Modifier.fillMaxSize().then(feedModifier).testTag("community_feed"), state = listState, contentPadding = PaddingValues(start = 20.dp, top = topPadding, end = 20.dp, bottom = 208.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             if (posts.isEmpty() && attempted && !busy && failedRefresh == null) item {
                 Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 48.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Icon(Icons.Default.ChatBubbleOutline, null, tint = t.textSecondary, modifier = Modifier.size(32.dp))

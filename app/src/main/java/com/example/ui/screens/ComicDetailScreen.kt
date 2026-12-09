@@ -270,7 +270,7 @@ private fun ComicDetailScreen(
         shareSheetOpen || addToListOpen || whySheetOpen || registrationTarget != null || detailMenuHost.currentRequest != null
     val dialogSlide = rememberDialogSlideState(
         enabled = !freezeDetailBackdrop && history.isEmpty(),
-        animateEnter = false,
+        animateEnter = true,
         onClose = onBack
     )
     fun registerCurrent() {
@@ -503,13 +503,7 @@ private fun ComicDetailScreen(
                                             }
                                         )
                                     )
-                                    add(
-                                        LiquidGlassMenuItemData(
-                                            label = "Compartilhar leitura",
-                                            icon = LucideIcons.ShareIos,
-                                            onClick = { shareSheetOpen = true }
-                                        )
-                                    )
+
                                 }
                                 if (moreMenuBounds.width > 0 && moreMenuBounds.height > 0) {
                                     detailMenuHost.showMenu(

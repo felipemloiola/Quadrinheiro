@@ -16,6 +16,9 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.heading
@@ -41,12 +44,14 @@ import com.example.ui.components.HomeSkeletonBlock
 import com.example.ui.components.LiquidMorphingIconButton
 import com.example.ui.components.LocalHomeSkeleton
 import com.example.ui.theme.LocalIOS27Theme
-import androidx.compose.foundation.background
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
 import com.example.ui.components.LocalLiquidGlassBackdrop
 import com.example.ui.theme.LocalAppMotion
+import com.example.ui.theme.LocalAppSettings
 import com.example.viewmodel.QuadrinheiroViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -223,13 +228,17 @@ internal fun ExploreScreen(
         val selected = destination.settings
         val glass = rememberNavigationGlass()
         val density = LocalDensity.current
+        val direction = LocalLayoutDirection.current
+        val reduceTransparency = LocalAppSettings.current.reduceTransparency
+        val motion = LocalAppMotion.current
+        val communityState = rememberLazyListState()
+        val rootScroll = rememberScrollEdgeFraction(if (tab == 0) listState else communityState)
         var headerHeightPx by remember { mutableIntStateOf(0) }
         val headerHeight = if (headerHeightPx > 0) with(density) { headerHeightPx.toDp() } else 144.dp
         Box(Modifier.fillMaxSize()) {
             if (selected == null && tab == 1) {
-                Box(Modifier.fillMaxSize().padding(top = headerHeight).then(glass.content)) {
-                    CommunityScreen(comics, profile, onLogin)
-                }
+                CommunityScreen(comics, profile, onLogin, listState = communityState,
+                    feedModifier = glass.content, topPadding = headerHeight + 16.dp)
             } else {
                 val expandedState = rememberLazyListState()
                 val collapseProgress = rememberScrollEdgeFraction(expandedState)
@@ -309,8 +318,9 @@ internal fun ExploreScreen(
                                     if (recommendationsLoading) EditorialShelfStatus.Loading else EditorialShelfStatus.Empty
                                 } else editorialStatus(selected)
                                 if (status == EditorialShelfStatus.Loading) {
-                                    item(key = "selected_loading_status") { ExploreLoadingStatus(selected) }
-                                    items(2, key = { "selected-loading-$it" }) { ExplorePlaceholderRow(personal) }
+                                    items(2, key = { "selected-loading-$it" }) { index ->
+                                        ExplorePlaceholderRow(personal, loadingTitle = selected.takeIf { index == 0 })
+                                    }
                                 } else item(key = "selected_empty", contentType = "explore_empty") {
                                     if (personal) RecommendationEmptyState()
                                     else EditorialEmptyState(status) { retryEditorial(selected) }
@@ -373,6 +383,7 @@ internal fun ExploreScreen(
                         )
                         CompositionLocalProvider(LocalLiquidGlassBackdrop provides glass.backdrop) {
                             LiquidMorphingIconButton(Icons.Default.Search, "Buscar quadrinhos", { onSearch("") },
+                                adaptiveLuminance = true,
                                 modifier = Modifier.align(Alignment.TopEnd).padding(end = 16.dp, top = 8.dp).size(48.dp))
                         }
                     }
@@ -382,16 +393,40 @@ internal fun ExploreScreen(
                 CompositionLocalProvider(LocalLiquidGlassBackdrop provides glass.backdrop) {
                     Column(
                         Modifier.fillMaxWidth().onSizeChanged { headerHeightPx = it.height }
-                            .background(Brush.verticalGradient(listOf(theme.bgPrimary, theme.bgPrimary.copy(alpha = .90f), theme.bgPrimary.copy(alpha = .72f))))
+                            .drawWithCache {
+                                val scrim = Brush.verticalGradient(
+                                    listOf(theme.bgPrimary, theme.bgPrimary.copy(alpha = .82f), theme.bgPrimary.copy(alpha = .18f))
+                                )
+                                onDrawBehind {
+                                    if (reduceTransparency) drawRect(theme.bgPrimary)
+                                    else drawRect(scrim, alpha = .28f + .65f * rootScroll.value)
+                                }
+                            }
                             .padding(horizontal = 20.dp, vertical = 16.dp),
                         verticalArrangement = Arrangement.spacedBy(16.dp)
                     ) {
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Text("Explorar", Modifier.weight(1f).semantics { heading() }, color = theme.textPrimary, fontWeight = FontWeight.Bold, fontSize = 32.sp)
+                            Text(
+                                "Explorar",
+                                Modifier.weight(1f).semantics { heading() }.graphicsLayer {
+                                    if (!motion.reduced) {
+                                        val progress = rootScroll.value
+                                        transformOrigin = TransformOrigin(
+                                            if (direction == LayoutDirection.Ltr) 0f else 1f,
+                                            .5f
+                                        )
+                                        scaleX = 1f - .20f * progress
+                                        scaleY = scaleX
+                                        translationY = -4.dp.toPx() * progress
+                                    }
+                                },
+                                color = theme.textPrimary, fontWeight = FontWeight.Bold, fontSize = 32.sp
+                            )
                             LiquidMorphingIconButton(
                                 icon = Icons.Default.Search,
                                 contentDescription = "Buscar quadrinhos",
                                 onClick = { onSearch("") },
+                                adaptiveLuminance = true,
                                 modifier = Modifier.size(48.dp)
                             )
                         }
@@ -509,19 +544,10 @@ private fun rememberExploreSkeletonPulse(active: Boolean): State<Float> {
 }
 
 @Composable
-private fun ExploreLoadingStatus(title: String) {
-    Text(
-        if (title == "Para você") "Preparando suas sugestões…"
-        else "Carregando seleção…",
-        Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-        color = LocalIOS27Theme.current.textSecondary, fontSize = 13.sp
-    )
-}
-
-@Composable
 private fun ExploreLoadingShelf(title: String, personal: Boolean) {
-    ExploreLoadingStatus(title)
-    LazyRow(Modifier.testTag("explore_loading_$title"), horizontalArrangement = Arrangement.spacedBy(12.dp),
+    LazyRow(
+        Modifier.testTag("explore_loading_$title").exploreLoadingSemantics(title),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
         userScrollEnabled = false) {
         items(8, key = { "explore-placeholder-$it" }) {
             ExplorePlaceholder(Modifier.width(if (personal) 124.dp else 112.dp), personal)
@@ -530,10 +556,16 @@ private fun ExploreLoadingShelf(title: String, personal: Boolean) {
 }
 
 @Composable
-private fun ExplorePlaceholderRow(personal: Boolean) {
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+private fun ExplorePlaceholderRow(personal: Boolean, loadingTitle: String? = null) {
+    val status = if (loadingTitle == null) Modifier else Modifier.exploreLoadingSemantics(loadingTitle)
+    Row(Modifier.fillMaxWidth().then(status), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         repeat(3) { ExplorePlaceholder(Modifier.weight(1f), personal) }
     }
+}
+
+private fun Modifier.exploreLoadingSemantics(title: String) = semantics {
+    contentDescription = "Preparando $title"
+    liveRegion = LiveRegionMode.Polite
 }
 
 @Composable

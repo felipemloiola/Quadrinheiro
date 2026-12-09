@@ -20,6 +20,7 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import com.example.ui.theme.LocalAppMotion
+import com.example.ui.theme.AppMotion
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
@@ -29,12 +30,14 @@ import kotlinx.coroutines.withContext
 data class AppPage(val tab: String, val settings: String?, val parent: String?, val statistics: Boolean) {
     val backDestination: AppPage? get() = when {
         statistics -> copy(statistics = false)
+        tab == "profileEditor" -> copy(tab = "profile")
         tab == "settings" && settings != null -> copy(settings = parent, parent = null)
         tab == "settings" || tab == "shelf" -> AppPage("profile", null, null, false)
         else -> null
     }
     val depth: Int get() = when {
         statistics -> 4
+        tab == "profileEditor" -> 1
         tab == "settings" && settings != null -> 2 + if (parent != null) 1 else 0
         tab == "settings" || tab == "shelf" -> 1
         tab == "explore" && settings != null -> 1
@@ -66,14 +69,14 @@ internal fun rememberDialogSlideState(
     val scope = rememberCoroutineScope()
     val currentMotion by rememberUpdatedState(motion)
     val close by rememberUpdatedState(onClose)
-    val settle = motion.spring<Float>(Spring.DampingRatioNoBouncy, Spring.StiffnessMediumLow, 0.005f)
+    val settle = motion.tween<Float>(AppMotion.UI_EXIT_MS)
     val currentSettle by rememberUpdatedState(settle)
     val offset = remember { Animatable(if (motion.reduced || !animateEnter) 0f else 1f) }
     val isClosingState = remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         if (animateEnter && !currentMotion.reduced) {
-            offset.animateTo(0f, currentSettle)
+            offset.animateTo(0f, currentMotion.tween(AppMotion.UI_ENTER_MS))
         }
     }
 
@@ -249,7 +252,7 @@ fun AppPageTransition(
         val oldOutgoingAlpha = exitAlpha * (1f - p)
         val previousPage = current
         val nextDirection = if (page.depth >= current.depth) 1f else -1f
-        val profileRoutes = setOf("profile", "shelf", "settings")
+        val profileRoutes = setOf("profile", "profileEditor", "shelf", "settings")
         val nextSlide = !motion.reduced && (page.tab == current.tab || (page.tab in profileRoutes && current.tab in profileRoutes))
         outgoing = previousPage
         current = page
@@ -261,7 +264,12 @@ fun AppPageTransition(
         direction = nextDirection
         progress.snapTo(0f)
         if (motion.reduced) progress.snapTo(1f)
-        else progress.animateTo(1f, if (slide && direction < 0f) backSpring else motion.spring(1f, if (slide) 650f else 1200f))
+        else progress.animateTo(1f, when {
+            page.tab == "profileEditor" -> motion.tween(AppMotion.UI_ENTER_MS)
+            previousPage.tab == "profileEditor" -> motion.tween(AppMotion.UI_EXIT_MS)
+            slide && direction < 0f -> backSpring
+            else -> motion.spring(1f, if (slide) 650f else 1200f)
+        })
         outgoing = null
     }
     val orderedPages = remember(preview, outgoing, current, slide, direction) {
@@ -366,7 +374,7 @@ fun AppPageTransition(
                     }
             ) {
                 CompositionLocalProvider(
-                    LocalPageBackManaged provides backEnabled,
+                    LocalPageBackManaged provides (backEnabled || !interactive),
                     LocalBackPreview provides (parentIsBackPreview || destination == preview)
                 ) { content(destination) }
             }
