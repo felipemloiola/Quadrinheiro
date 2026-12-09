@@ -3,6 +3,9 @@ package com.example.ui.screens
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -21,6 +24,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
@@ -28,11 +32,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.window.DialogProperties
 import com.example.data.*
 import com.example.model.*
@@ -45,7 +53,9 @@ import com.kyant.shapes.ContinuousCapsule
 import com.kyant.shapes.ContinuousRoundedRectangle
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.coroutineContext
 
 internal val LocalComicDetailViewModel =
     staticCompositionLocalOf<com.example.viewmodel.QuadrinheiroViewModel?> { null }
@@ -63,7 +73,15 @@ fun ComicDetailDialog(
     recommendationContext: RecommendedComic? = null,
     resolveDetails: suspend (ComicEntry) -> CatalogDetails? = { ComicVineCatalog.autoResolve(it) }
 ) {
-    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+    Dialog(
+        onDismissRequest = onClose,
+        properties = DialogProperties(
+            dismissOnBackPress = false,
+            dismissOnClickOutside = false,
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
+    ) {
         ComicDetailScreen(
             initialComic = comic,
             profile = profile,
@@ -98,42 +116,50 @@ private fun ComicDetailScreen(
     var observedLiveLibrary by remember(curationViewModel) { mutableStateOf(liveLibrary.isNotEmpty()) }
     SideEffect { if (liveLibrary.isNotEmpty()) observedLiveLibrary = true }
     val effectiveLibrary = if (observedLiveLibrary || liveLibrary.isNotEmpty()) liveLibrary else library
-    val libraryMatch = remember(initialComic.id, initialComic.externalId, initialComic.displayTitle, effectiveLibrary) {
-        com.example.model.catalogEntryForEditing(initialComic, effectiveLibrary)
+    var presentedComic by remember { mutableStateOf(initialComic) }
+    val editionKey = presentedComic.id to presentedComic.externalId
+    val currentReading = remember(presentedComic, effectiveLibrary) {
+        catalogEntryForEditing(presentedComic, effectiveLibrary)
     }
-    var comic by remember(initialComic.id, libraryMatch?.id) { mutableStateOf(libraryMatch ?: initialComic) }
-    LaunchedEffect(libraryMatch) {
-        if (libraryMatch != null) comic = libraryMatch
-    }
+    val comic = currentReading ?: presentedComic
     val t = LocalIOS27Theme.current
     val context = LocalContext.current
     var entity by remember { mutableStateOf<Pair<String, String>?>(null) }
     val history = remember { mutableStateListOf<Pair<ComicEntry, Pair<String, String>?>>() }
-    fun goBack() {
-        if (history.isNotEmpty()) { val previous = history.removeAt(history.lastIndex); comic = previous.first; entity = previous.second }
-        else onBack()
+    fun goBackWithinDetail() {
+        val previous = history.removeAt(history.lastIndex)
+        presentedComic = previous.first
+        entity = previous.second
     }
-    fun openComic(next: ComicEntry) { history.add(comic to entity); comic = next; entity = null }
-    fun openEntity(type: String, id: String) { history.add(comic to entity); entity = type to id }
-    var detail by remember(comic.id, comic.externalId, entity) { mutableStateOf<CatalogDetails?>(null) }
-    var loading by remember(comic.id, comic.externalId, entity) { mutableStateOf(true) }
-    var translating by remember(comic.id, comic.externalId, entity) { mutableStateOf(false) }
-    var failed by remember(comic.id, comic.externalId, entity) { mutableStateOf(false) }
-    var retry by remember(comic.id, comic.externalId, entity) { mutableIntStateOf(0) }
-    var tab by remember(comic.id, comic.externalId, entity) { mutableIntStateOf(0) }
-    var expandedDescription by remember(comic.id, comic.externalId, entity) { mutableStateOf(false) }
-    var fallbackBanner by remember(comic.id, comic.externalId, entity) { mutableStateOf("") }
+    fun openComic(next: ComicEntry) {
+        val nextKey = next.id to next.externalId
+        if (nextKey == editionKey && entity == null) return
+        history.add(presentedComic to entity)
+        presentedComic = next
+        entity = null
+    }
+    fun openEntity(type: String, id: String) { history.add(presentedComic to entity); entity = type to id }
+    var detail by remember(editionKey, entity) { mutableStateOf<CatalogDetails?>(null) }
+    var loading by remember(editionKey, entity) { mutableStateOf(true) }
+    var translating by remember(editionKey, entity) { mutableStateOf(false) }
+    var failed by remember(editionKey, entity) { mutableStateOf(false) }
+    var retry by remember(editionKey, entity) { mutableIntStateOf(0) }
+    var tab by remember(editionKey, entity) { mutableIntStateOf(0) }
+    val tabsScroll = key(editionKey, entity) { rememberScrollState() }
+    var expandedDescription by remember(editionKey, entity) { mutableStateOf(false) }
+    var fallbackBanner by remember(editionKey, entity) { mutableStateOf("") }
     var editionPicker by remember { mutableStateOf(false) }
-    var expandedCover by remember(comic.id) { mutableStateOf(false) }
-    var coverBounds by remember(comic.id) {mutableStateOf<Rect?>(null)}
-    var shareSheetOpen by remember(comic.id) { mutableStateOf(false) }
-    var addToListOpen by remember(comic.id) { mutableStateOf(false) }
-    var whySheetOpen by remember(comic.id) { mutableStateOf(false) }
-    var registrationSheetOpen by remember(comic.id) { mutableStateOf(false) }
-    var registrationSheetExpanded by remember(comic.id) { mutableStateOf(false) }
-    var shareNoticeText by remember(comic.id) { mutableStateOf<String?>(null) }
+    var expandedCover by remember(editionKey) { mutableStateOf(false) }
+    var coverBounds by remember(editionKey) {mutableStateOf<Rect?>(null)}
+    var shareSheetOpen by remember(editionKey) { mutableStateOf(false) }
+    var addToListOpen by remember(editionKey) { mutableStateOf(false) }
+    var whySheetOpen by remember(editionKey) { mutableStateOf(false) }
+    var registrationTarget by remember(editionKey) { mutableStateOf<Pair<ComicEntry, Boolean>?>(null) }
+    var registrationSheetExpanded by remember(editionKey) { mutableStateOf(false) }
+    var shareNoticeText by remember(editionKey) { mutableStateOf<String?>(null) }
     val detailMenuHost = remember { LiquidGlassMenuHostState() }
     val moreMenuId = remember { "comic_detail_more_menu" }
+    val moreMenuFocus = remember { FocusRequester() }
     var moreMenuBounds by remember { mutableStateOf(IntRect.Zero) }
     LaunchedEffect(shareNoticeText) {
         if (shareNoticeText != null) {
@@ -141,16 +167,14 @@ private fun ComicDetailScreen(
             shareNoticeText = null
         }
     }
-    var translatedSynopsis by remember(comic.id,entity) {mutableStateOf("")}
-    var rating by remember(comic.id, comic.externalId) { mutableStateOf<CommunityRating?>(null) }
+    var translatedSynopsis by remember(editionKey, entity) {mutableStateOf("")}
+    var rating by remember(editionKey) { mutableStateOf<CommunityRating?>(null) }
     val repository = remember { CommunityRepository(context) }
     val listState = rememberLazyListState()
     val communityListState = rememberLazyListState()
-    LaunchedEffect(comic.id, comic.externalId, entity, tab) { listState.scrollToItem(0) }
-    val canNavigateBack = !shareSheetOpen && !registrationSheetOpen && !expandedCover && detailMenuHost.currentRequest == null
-    val dialogBackProgress = rememberDialogBackProgress(enabled = canNavigateBack && history.isEmpty(), onClose = onBack)
-    BackHandler(enabled = canNavigateBack && history.isNotEmpty()) { goBack() }
-    LaunchedEffect(comic.id, comic.externalId, entity, retry) {
+    LaunchedEffect(editionKey, entity, tab) { listState.scrollToItem(0) }
+    LaunchedEffect(editionKey) { communityListState.scrollToItem(0) }
+    LaunchedEffect(editionKey, entity, retry) {
         loading = true; failed = false
         try {
             detail = withContext(Dispatchers.IO) {
@@ -161,7 +185,7 @@ private fun ComicDetailScreen(
         catch (_: Exception) { failed = true }
         finally { loading = false }
     }
-    LaunchedEffect(detail?.id, detail?.type, comic.id, comic.externalId, entity, retry) {
+    LaunchedEffect(detail?.id, detail?.type, editionKey, entity, retry) {
         fallbackBanner = ""
         val resource = detail ?: return@LaunchedEffect
         if (resource.banner.isNotBlank()) return@LaunchedEffect
@@ -174,7 +198,7 @@ private fun ComicDetailScreen(
     val synopsisSource = if(entity!=null) detail?.description.orEmpty() else listOf(comic.synopsisPtBr,detail?.description.orEmpty(),comic.synopsis)
         .firstOrNull {it.isNotBlank() && PortugueseComicTranslator.isPortugueseText(it)}
         ?: comic.synopsis.ifBlank {comic.synopsisPtBr.ifBlank {detail?.description.orEmpty()}}
-    LaunchedEffect(synopsisSource,comic.id,entity) {
+    LaunchedEffect(synopsisSource, editionKey, entity) {
         translatedSynopsis=""
         if(synopsisSource.isBlank())return@LaunchedEffect
         if(PortugueseComicTranslator.isPortugueseText(synopsisSource)){translatedSynopsis=synopsisSource;return@LaunchedEffect}
@@ -187,7 +211,7 @@ private fun ComicDetailScreen(
         catch (_: Exception) { }
         finally { translating = false }
     }
-    LaunchedEffect(comic.id, comic.externalId, repository.currentUid()) {
+    LaunchedEffect(editionKey, repository.currentUid()) {
         if (repository.currentUid() != null) try { rating = repository.rating(comic) }
         catch (cancel: CancellationException) { throw cancel }
         catch (_: Exception) { }
@@ -195,27 +219,24 @@ private fun ComicDetailScreen(
     val isComic = entity == null
     val curationState by curationViewModel.curation.state.collectAsStateWithLifecycle()
     LaunchedEffect(isComic, curationState.owner) { if (isComic) curationViewModel.curation.load() }
-    var listToOpen by remember(curationState.owner, comic.id) { mutableStateOf<ComicList?>(null) }
-    var listComic by remember(curationState.owner, comic.id) { mutableStateOf<ComicEntry?>(null) }
-    var addedListNotice by remember(curationState.owner, comic.id) { mutableStateOf<ComicList?>(null) }
+    var listToOpen by remember(curationState.owner, editionKey) { mutableStateOf<ComicList?>(null) }
+    var listComic by remember(curationState.owner, editionKey) { mutableStateOf<ComicEntry?>(null) }
+    var addedListNotice by remember(curationState.owner, editionKey) { mutableStateOf<ComicList?>(null) }
     LaunchedEffect(addedListNotice?.id) {
         if (addedListNotice != null) {
             kotlinx.coroutines.delay(3600)
             addedListNotice = null
         }
     }
-    val currentReading = com.example.model.catalogEntryForEditing(comic, effectiveLibrary)
     val readingPresentation = ComicReadingPresentation.from(currentReading)
-    fun registerCurrent() {
-        registrationSheetExpanded = false
-        registrationSheetOpen = true
-    }
     val effectiveCover = comic.coverUrl.ifBlank { detail?.image.orEmpty() }
     FullScreenDialogWindow(
         lightStatusBar = !com.example.ui.theme.LocalIsDarkTheme.current &&
             (tab == 3 || (effectiveCover.isBlank() && detail?.banner.isNullOrBlank() && fallbackBanner.isBlank()))
     )
-    val collapsed by rememberScrollCollapsed(if (isComic && tab == 3) communityListState else listState)
+    val headerScrollState = if (isComic && tab == 3) communityListState else listState
+    val collapsed by rememberScrollCollapsed(headerScrollState)
+    val collapseFraction = rememberScrollEdgeFraction(headerScrollState)
     val catalogEntries by com.example.data.ModernCatalog.entries.collectAsState()
     val onlineSequence by curationViewModel.onlineSequencePool.collectAsStateWithLifecycle()
     val editorialShelves by EditorialDiscovery.shelves.collectAsStateWithLifecycle()
@@ -246,11 +267,33 @@ private fun ComicDetailScreen(
     val detailBackdrop=rememberLayerBackdrop()
     val activeRecommendation = if (history.isEmpty() && isComic) recommendationContext else null
     val freezeDetailBackdrop=expandedCover || editionPicker || listToOpen != null || listComic != null ||
-        shareSheetOpen || addToListOpen || whySheetOpen || registrationSheetOpen || detailMenuHost.currentRequest != null
+        shareSheetOpen || addToListOpen || whySheetOpen || registrationTarget != null || detailMenuHost.currentRequest != null
+    val dialogSlide = rememberDialogSlideState(
+        enabled = !freezeDetailBackdrop && history.isEmpty(),
+        animateEnter = false,
+        onClose = onBack
+    )
+    fun registerCurrent() {
+        if (registrationTarget != null || dialogSlide.isClosing) return
+        registrationSheetExpanded = false
+        val target = currentReading ?: comic.copy(
+            coverUrl = comic.coverUrl.ifBlank { detail?.image.orEmpty() },
+            pageCount = detail?.pageCount?.takeIf { it > 0 } ?: comic.pageCount,
+            isbn = comic.isbn.ifBlank { detail?.isbn.orEmpty() }
+        )
+        registrationTarget = target to (currentReading != null)
+    }
+    fun goBack() {
+        if (history.isNotEmpty()) goBackWithinDetail() else dialogSlide.dismiss()
+    }
+    BackHandler(enabled = !freezeDetailBackdrop && history.isNotEmpty()) { goBackWithinDetail() }
     val fadeDistance=with(LocalDensity.current){180.dp.toPx()}
     val scrollFraction:()->Float={if(listState.firstVisibleItemIndex>0) 1f else (listState.firstVisibleItemScrollOffset/fadeDistance).coerceIn(0f,1f)}
-    Box(Modifier.fillMaxSize().graphicsLayer { translationX = size.width * dialogBackProgress.value }) {
+    Box(Modifier.fillMaxSize().graphicsLayer { translationX = size.width * dialogSlide.offsetFraction }) {
     BoxWithConstraints(Modifier.fillMaxSize().background(t.bgPrimary).testTag("comic_detail_page")) {
+        val density = LocalDensity.current
+        val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+        var actionHeight by remember { mutableIntStateOf(0) }
         val persistentBanner=detail?.banner.orEmpty().ifBlank {fallbackBanner}.ifBlank {if(isComic)effectiveCover else ""}
         val persistentHeroHeight=(maxWidth/1.85f).coerceIn(160.dp,260.dp)
         Box(
@@ -266,13 +309,15 @@ private fun ComicDetailScreen(
             .testTag("comic_detail_banner"),fade=true)
         if (isComic && tab == 3) {
             Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.statusBars).padding(top = 68.dp)) {
-                DetailTabs(tab, { tab = it })
+                DetailTabs(tab, { tab = it }, tabsScroll)
                 CommunityScreen(library, profile, onLogin, comic, listState = communityListState)
             }
         } else LazyColumn(
             state = listState,
+            modifier = Modifier.testTag("comic_detail_list"),
             contentPadding = PaddingValues(
-                bottom = (if (isComic) 112.dp else 32.dp) + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+                bottom = if (isComic) maxOf(112.dp + navBottom, with(density) { actionHeight.toDp() } + 28.dp)
+                    else 32.dp + navBottom
             ),
             verticalArrangement = Arrangement.spacedBy(22.dp)
         ) {
@@ -300,19 +345,19 @@ private fun ComicDetailScreen(
                     }
                 }
             }
-            if (isComic) item { DetailTabs(tab, { tab = it }) }
-            if (isComic && tab == 0) item { ComicReadingSummary(readingPresentation, ::registerCurrent) }
-            if (loading) item { LoadingLine(Modifier.fillMaxWidth().padding(horizontal = 20.dp), color = t.accent) }
-            if (failed) item { TextButton(onClick = { retry++ }, modifier = Modifier.padding(horizontal = 12.dp)) { Text("Tentar carregar informações novamente", color = t.accent) } }
+            if (isComic) item(key = "detail_tabs") { DetailTabs(tab, { tab = it }, tabsScroll) }
+            if (isComic && tab == 0) item(key = "reading_summary") { ComicReadingSummary(readingPresentation, ::registerCurrent) }
+            if (loading) item(key = "detail_loading") { LoadingLine(Modifier.fillMaxWidth().padding(horizontal = 20.dp), color = t.accent) }
+            if (failed) item(key = "detail_retry") { TextButton(onClick = { retry++ }, modifier = Modifier.padding(horizontal = 12.dp)) { Text("Tentar carregar informações novamente", color = t.accent) } }
             if (!isComic || tab == 0) {
                 val candidateSynopsis = translatedSynopsis.ifBlank {synopsisSource}
                 val description = PortugueseComicTranslator.formatCleanSynopsis(candidateSynopsis)
-                if (description.isNotBlank()) item {
+                if (description.isNotBlank()) item(key = "detail_synopsis") {
                     DetailSection(if (isComic) "Sinopse" else "Biografia") {
                         DetailDescription(description, translating, expandedDescription, { expandedDescription = !expandedDescription })
                     }
                 }
-                item {
+                item(key = "detail_metadata") {
                     DetailSection("Detalhes") {
                         val rows = if (isComic) listOf("Publicação" to detail?.date.orEmpty().ifBlank { comic.releaseYear.takeIf { it > 0 }?.toString().orEmpty() },
                             "Formato" to detail?.format.orEmpty().ifBlank { comic.format }, "ISBN" to comic.isbn.ifBlank { detail?.isbn.orEmpty() },
@@ -395,7 +440,12 @@ private fun ComicDetailScreen(
                 .windowInsetsPadding(WindowInsets.statusBars)
                 .heightIn(min = 54.dp)
                 .padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                SettingsBackButton({ goBack() }, collapsed = collapsed, label = if (isComic) "Voltar" else "HQ")
+                SettingsBackButton(
+                    { goBack() },
+                    collapsed = collapsed,
+                    collapseFraction = { collapseFraction.value },
+                    label = if (isComic) "Voltar" else "HQ"
+                )
                 if (collapsed) Text(if (isComic) comic.displayTitle else detail?.title.orEmpty(), color = t.textPrimary,
                     fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(horizontal = 12.dp))
                 else Spacer(Modifier.weight(1f))
@@ -411,6 +461,7 @@ private fun ComicDetailScreen(
                         LiquidMorphingIconButton(
                             icon = LucideIcons.MoreEllipsis,
                             contentDescription = "Mais opções",
+                            modifier = Modifier.focusRequester(moreMenuFocus),
                             menuId = moreMenuId,
                             iconRotationWhenMenuOpen = 0f,
                             size = 42.dp,
@@ -426,6 +477,7 @@ private fun ComicDetailScreen(
                                             LiquidGlassMenuItemData(
                                                 label = "Por que esta HQ?",
                                                 icon = Icons.Default.AutoAwesome,
+                                                showDividerBelow = true,
                                                 onClick = {
                                                     curationViewModel.curation.load()
                                                     whySheetOpen = true
@@ -444,6 +496,7 @@ private fun ComicDetailScreen(
                                         LiquidGlassMenuItemData(
                                             label = "Adicionar a uma lista",
                                             icon = Icons.AutoMirrored.Filled.PlaylistAdd,
+                                            showDividerBelow = true,
                                             onClick = {
                                                 curationViewModel.curation.load()
                                                 addToListOpen = true
@@ -467,7 +520,10 @@ private fun ComicDetailScreen(
                                             triggerIcon = LucideIcons.MoreEllipsis,
                                             items = menuItems,
                                             onDismiss = {},
-                                            selectionMenu = false
+                                            selectionMenu = false,
+                                            minimumSurfaceAlpha = 0.92f,
+                                            readingColumnSupport = true,
+                                            restoreTriggerFocus = { moreMenuFocus.requestFocus() }
                                         )
                                     )
                                 }
@@ -563,7 +619,7 @@ private fun ComicDetailScreen(
                     Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
-                        .height(108.dp)
+                        .height(maxOf(108.dp, with(density) { actionHeight.toDp() }))
                         .background(
                             Brush.verticalGradient(
                                 listOf(
@@ -574,38 +630,24 @@ private fun ComicDetailScreen(
                             )
                         )
                 )
-                LiquidGlassEffectContainer(
+                DetailReadingActions(
+                    primaryLabel = readingPresentation.action,
+                    primaryIcon = primaryIcon,
+                    listCount = listCount,
+                    onRegister = ::registerCurrent,
+                    onLists = {
+                        curationViewModel.curation.load()
+                        addToListOpen = true
+                    },
+                    backdrop = detailBackdrop,
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
+                        .onSizeChanged { actionHeight = it.height }
                         .navigationBarsPadding()
                         .padding(horizontal = 16.dp)
-                        .padding(top = 8.dp, bottom = 24.dp),
-                    spacing = 10.dp,
-                    backdrop = detailBackdrop
-                ) {
-                    LiquidGlassPillButton(
-                        label = readingPresentation.action,
-                        icon = primaryIcon,
-                        prominent = true,
-                        slotIndex = 0,
-                        height = 52.dp,
-                        modifier = Modifier.weight(1f),
-                        onClick = ::registerCurrent
-                    )
-                    LiquidGlassPillButton(
-                        label = if (listCount > 0) "Listas ($listCount)" else "Lista",
-                        icon = if (listCount > 0) Icons.Default.Check else Icons.AutoMirrored.Filled.PlaylistAdd,
-                        prominent = false,
-                        slotIndex = 1,
-                        height = 52.dp,
-                        accessibilityLabel = "Adicionar a uma lista",
-                        onClick = {
-                            curationViewModel.curation.load()
-                            addToListOpen = true
-                        }
-                    )
-                }
+                        .padding(top = 8.dp, bottom = 24.dp)
+                )
             }
             LiquidGlassMenuOverlayHost(
                 detailMenuHost,
@@ -669,37 +711,37 @@ private fun ComicDetailScreen(
         )
     }
     if (editionPicker) EditionChooser(comic.displayTitle, onClose = { editionPicker = false }) { edition ->
-        comic = comic.copy(externalId = edition.externalId, sourceLabel = edition.sourceLabel, publisher = edition.publisher.ifBlank { comic.publisher })
         editionPicker = false
+        openComic(edition)
     }
-    if (registrationSheetOpen) {
-        val sheetTarget = currentReading ?: comic.copy(
-            coverUrl = comic.coverUrl.ifBlank { detail?.image.orEmpty() },
-            pageCount = detail?.pageCount?.takeIf { it > 0 } ?: comic.pageCount,
-            isbn = comic.isbn.ifBlank { detail?.isbn.orEmpty() }
-        )
+    registrationTarget?.let { (sheetTarget, alreadySaved) ->
         CatalogSheetModal(
             selectedComic = sheetTarget,
-            isExistingInShelf = currentReading != null,
+            isExistingInShelf = alreadySaved,
             isSheetExpanded = registrationSheetExpanded,
             appSettings = settings,
             allUserComics = library,
             onlineSequencePool = onlineSequence,
-            onSelectSequenceComic = { openComic(it) },
+            onSelectSequenceComic = {
+                registrationTarget = null
+                openComic(it)
+            },
             onUpdateComic = {},
             onToggleExpand = { registrationSheetExpanded = !registrationSheetExpanded },
             onSetExpanded = { registrationSheetExpanded = it },
-            onSave = { updated ->
-                registrationSheetOpen = false
-                curationViewModel.saveComicInPlace(updated)
-                comic = updated
-                onRegister(updated)
+            onSave = save@{ updated ->
+                if (registrationTarget == null) return@save
+                registrationTarget = null
+                val entry = currentReading?.let { updated.copy(id = it.id) } ?: updated
+                curationViewModel.saveComicInPlace(entry)
+                if (history.isEmpty()) onRegister(entry)
             },
-            onDelete = { id ->
-                registrationSheetOpen = false
+            onDelete = delete@{ id ->
+                if (registrationTarget == null) return@delete
+                registrationTarget = null
                 curationViewModel.deleteComicInPlace(id)
             },
-            onDismiss = { registrationSheetOpen = false },
+            onDismiss = { registrationTarget = null },
             onShareComic = { c, type, mid ->
                 curationViewModel.openSocialShareSheet(SocialShareRequest(type, c, initialMomentId = mid))
             },
@@ -724,12 +766,82 @@ private fun DetailDescription(text: String, translating: Boolean, expanded: Bool
 }
 
 @Composable
-private fun DetailTabs(tab: Int, onChange: (Int) -> Unit) {
-    val t = LocalIOS27Theme.current
-    val labels = listOf("Sobre", "Personagens", "Equipe", "Comunidade")
-    Box(Modifier.padding(horizontal = 16.dp)) {
-        AppleSegmentedPicker(value = tab.toString(), onChange = { onChange(it.toInt()) },
-            options = labels.mapIndexed { index, label -> SegmentOption(index.toString(), label) })
+private fun DetailTabs(tab: Int, onChange: (Int) -> Unit, scroll: ScrollState) {
+    val labels = remember { listOf("Sobre", "Personagens", "Equipe", "Comunidade") }
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    val ink = LocalIOS27Theme.current.textSecondary
+    val backdrop = rememberCurrentBackdrop()
+    val style = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.Medium)
+    val longest = labels.maxOf { measurer.measure(it, style, softWrap = false, maxLines = 1).size.width }
+    val geometry = com.example.ui.components.SegmentedControlGeometry
+    val requiredWidth = maxOf(48.dp, with(density) { longest.toDp() } + 9.dp) * labels.size +
+        (geometry.OPTICAL_HORIZONTAL_SPACE_DP + geometry.TRACK_INSET_DP).dp * 2
+    BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+        if (requiredWidth <= maxWidth) {
+            AppleSegmentedPicker(labels, tab, onChange, backdrop = backdrop)
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Box(Modifier.fillMaxWidth().horizontalScroll(scroll).testTag("detail_tabs_scroll")) {
+                    LiquidGlassSegmentedControl(labels, tab, onChange, backdrop, Modifier.width(requiredWidth), scrollableLabels = true)
+                }
+                Box(Modifier.fillMaxWidth().height(2.dp).drawWithContent {
+                    val viewport = scroll.viewportSize
+                    val range = scroll.maxValue
+                    if (viewport > 0 && range in 1 until Int.MAX_VALUE) {
+                        val total = viewport.toFloat() + range
+                        val position = if (layoutDirection == androidx.compose.ui.unit.LayoutDirection.Ltr) scroll.value else range - scroll.value
+                        val corner = androidx.compose.ui.geometry.CornerRadius(size.height / 2)
+                        drawRoundRect(ink.copy(alpha = .12f), cornerRadius = corner)
+                        drawRoundRect(ink.copy(alpha = .46f), topLeft = androidx.compose.ui.geometry.Offset(size.width * position / total, 0f),
+                            size = androidx.compose.ui.geometry.Size(size.width * viewport / total, size.height), cornerRadius = corner)
+                    }
+                })
+            }
+        }
+    }
+}
+
+@Composable
+private fun DetailReadingActions(
+    primaryLabel: String,
+    primaryIcon: androidx.compose.ui.graphics.vector.ImageVector,
+    listCount: Int,
+    onRegister: () -> Unit,
+    onLists: () -> Unit,
+    backdrop: com.kyant.backdrop.Backdrop,
+    modifier: Modifier = Modifier
+) {
+    val listLabel = if (listCount > 0) "Listas ($listCount)" else "Lista"
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    val style = LocalTextStyle.current.copy(fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
+    fun width(label: String) = with(density) {
+        measurer.measure(label, style, softWrap = false, maxLines = 1).size.width.toDp() + 63.dp
+    }
+    val listIcon = if (listCount > 0) Icons.Default.Check else Icons.AutoMirrored.Filled.PlaylistAdd
+    BoxWithConstraints(modifier.testTag("detail_reading_actions")) {
+        val stacked = width(primaryLabel) + 10.dp + width(listLabel) > maxWidth
+        val primary: @Composable (Modifier) -> Unit = {
+            LiquidGlassPillButton(primaryLabel, onRegister, it, primaryIcon, prominent = true, height = 52.dp, wrapLabel = stacked)
+        }
+        val lists: @Composable (Modifier) -> Unit = {
+            LiquidGlassPillButton(listLabel, onLists, it, listIcon, slotIndex = 1, height = 52.dp,
+                accessibilityLabel = "$listLabel, adicionar a uma lista", wrapLabel = stacked)
+        }
+        if (stacked) {
+            CompositionLocalProvider(LocalLiquidGlassBackdrop provides backdrop) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    primary(Modifier.fillMaxWidth())
+                    lists(Modifier.fillMaxWidth())
+                }
+            }
+        } else {
+            LiquidGlassEffectContainer(Modifier.fillMaxWidth(), backdrop = backdrop) {
+                primary(Modifier.weight(1f))
+                lists(Modifier)
+            }
+        }
     }
 }
 
@@ -771,25 +883,37 @@ private fun EditionChooser(initialQuery: String, onClose: () -> Unit, onChoose: 
     val t = LocalIOS27Theme.current
     val panel = rememberCurationPanelState()
     var query by remember { mutableStateOf(initialQuery) }
-    var entries by remember { mutableStateOf(emptyList<ComicEntry>()) }
-    var busy by remember { mutableStateOf(false) }
-    var failed by remember { mutableStateOf(false) }
-    LaunchedEffect(query) {
-        entries = emptyList(); failed = false; busy = false
-        if (query.length < 2) return@LaunchedEffect
-        busy = true
-        try { kotlinx.coroutines.delay(300); entries = ComicVineCatalog.search(query).items }
+    var retry by remember { mutableIntStateOf(0) }
+    val term = query.trim()
+    var entries by remember(term, retry) { mutableStateOf(emptyList<ComicEntry>()) }
+    var busy by remember(term, retry) { mutableStateOf(term.length >= 2) }
+    var failed by remember(term, retry) { mutableStateOf(false) }
+    LaunchedEffect(term, retry) {
+        if (term.length < 2) return@LaunchedEffect
+        try {
+            kotlinx.coroutines.delay(300)
+            val results = ComicVineCatalog.search(term).items
+            coroutineContext.ensureActive()
+            entries = results.distinctBy { it.externalId.ifBlank { it.id } }
+        }
         catch (cancel: CancellationException) { throw cancel }
         catch (_: Exception) { failed = true }
         finally { busy = false }
     }
-    CurationSheet("Escolher edição", onClose, panel = panel, compact = true) {
-        LazyColumn(Modifier.fillMaxWidth().heightIn(max = 520.dp).imePadding(), contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            item { Text("Escolha a edição correspondente para ver personagens e equipe.", color = t.textSecondary, fontSize = 13.sp) }
-            item { AppleTextField(query, { query = it.take(100) }, "Buscar edição") }
+    CurationSheet("Escolher edição", onClose, panel = panel, compact = true, editorialHeader = true,
+        headerContent = {
+            AppleTextField(query, { query = it.take(100) }, "Buscar edição", capsuleSearch = true,
+                usePlaceholderAsLabel = true, enabled = panel.request == 0,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 8.dp))
+        }
+    ) {
+        LazyColumn(Modifier.fillMaxWidth().heightIn(max = 520.dp), contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             if (busy) item { LoadingLine(Modifier.fillMaxWidth(), color = t.accent) }
-            if (failed) item { Text("Não foi possível buscar. Tente outro termo.", color = t.textSecondary) }
-            items(entries.distinctBy { it.id }, key = { it.id }) { entry ->
+            if (failed) item {
+                Text("Não foi possível buscar as edições.", color = t.textSecondary)
+                TextButton(onClick = { retry++ }, enabled = panel.request == 0) { Text("Tentar novamente") }
+            }
+            items(entries, key = { it.id }) { entry ->
                 Row(
                     Modifier.fillMaxWidth().clickable(enabled = panel.request == 0) { panel.close { onChoose(entry) } }.padding(vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -798,11 +922,17 @@ private fun EditionChooser(initialQuery: String, onClose: () -> Unit, onChoose: 
                     BookCover(entry.coverUrl, entry.displayTitle, spine3d = false, modifier = Modifier.width(48.dp).height(72.dp))
                     Column(Modifier.weight(1f)) {
                         Text(entry.displayTitle, color = t.textPrimary, fontWeight = FontWeight.Medium)
-                        Text(listOfNotNull(entry.issueNumber.takeIf { it > 0 }?.let { "Edição $it" }, entry.releaseYear.takeIf { it > 0 }?.toString()).joinToString(" · "), color = t.textSecondary, fontSize = 12.sp)
+                        val edition = listOfNotNull(entry.issueNumber.takeIf { it > 0 }?.let { "Edição $it" },
+                            entry.publisher.takeIf { it.isNotBlank() }, entry.releaseYear.takeIf { it > 0 }?.toString(),
+                            entry.format.takeIf { it.isNotBlank() }).joinToString(" · ")
+                        if (edition.isNotBlank()) Text(edition, color = t.textSecondary, fontSize = 12.sp)
                     }
                 }
             }
-            if (!busy && !failed && entries.isEmpty()) item { Text("Nenhuma edição encontrada. Tente o título original.", color = t.textSecondary) }
+            if (!busy && !failed && entries.isEmpty()) item {
+                Text(if (term.length < 2) "Digite pelo menos duas letras."
+                    else "Nenhuma edição encontrada. Tente o título original.", color = t.textSecondary)
+            }
         }
     }
 }

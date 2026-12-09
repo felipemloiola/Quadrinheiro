@@ -65,6 +65,8 @@ import com.example.ui.theme.LocalAppleMaterials
 import com.example.ui.theme.LocalIOS27Theme
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 
+private enum class AuthAction { Credentials, Google, PasswordReset }
+
 /**
  * Overload declarativo da AuthScreen baseado em estado único consolidado (`AuthScreenUiState`)
  * e contrato de ações agrupado (`AuthActions`).
@@ -124,6 +126,7 @@ fun AuthScreen(
     var confirmPasswordInput by rememberSaveable { mutableStateOf("") }
     var passwordVisible by rememberSaveable { mutableStateOf(false) }
     var confirmPasswordVisible by rememberSaveable { mutableStateOf(false) }
+    var submittedAction by rememberSaveable { mutableStateOf(AuthAction.Credentials) }
     var localBanner by remember { mutableStateOf<AuthFeedbackBanner?>(null) }
 
     LaunchedEffect(initialMode) {
@@ -152,7 +155,9 @@ fun AuthScreen(
 
     val authBackdrop = rememberLayerBackdrop()
 
-    val submitPrimaryAction = {
+    val submitPrimaryAction = submit@{
+        if (isLoading) return@submit
+        submittedAction = AuthAction.Credentials
         focusManager.clearFocus()
         onClearFeedback()
         val validationError = AuthFormValidator.validateForm(formState)
@@ -258,21 +263,27 @@ fun AuthScreen(
                     onTogglePasswordVisible = { passwordVisible = !passwordVisible },
                     onToggleConfirmPasswordVisible = { confirmPasswordVisible = !confirmPasswordVisible },
                     onForgotPassword = {
+                        submittedAction = AuthAction.PasswordReset
                         focusManager.clearFocus()
                         localBanner = null
                         onResetPassword(formState.trimmedEmail)
                     },
-                    onSubmit = submitPrimaryAction
+                    onSubmit = submitPrimaryAction,
+                    resetEnabled = !isLoading,
+                    resetLoading = isLoading && submittedAction == AuthAction.PasswordReset
                 )
 
                 // 2.4 Ações Principais, Login com Google e Modo Convidado
                 AuthPrimaryActionsSection(
                     authMode = formState.mode,
                     isLoading = isLoading,
+                    primaryLoading = isLoading && submittedAction == AuthAction.Credentials,
+                    googleLoading = isLoading && submittedAction == AuthAction.Google,
                     isLinkingFromGuest = isLinkingFromGuest,
                     backdrop = authBackdrop,
                     onSubmitPrimary = submitPrimaryAction,
                     onLoginWithGoogle = {
+                        submittedAction = AuthAction.Google
                         focusManager.clearFocus()
                         localBanner = null
                         onClearFeedback()

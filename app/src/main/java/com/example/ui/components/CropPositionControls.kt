@@ -2,7 +2,6 @@ package com.example.ui.components
 
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
@@ -22,22 +21,22 @@ internal fun CropPositionControls(
     Column {
         if (limit.x > 1f) {
             Text("Posição horizontal", color = labelColor)
-            Slider(
+            AppleSlider(
                 value = offset.x.coerceIn(-limit.x, limit.x),
                 onValueChange = { onChange(offset.copy(x = it)) },
                 valueRange = -limit.x..limit.x,
                 enabled = enabled,
-                modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Posição horizontal" }
+                controlModifier = Modifier.semantics { contentDescription = "Posição horizontal" }
             )
         }
         if (limit.y > 1f) {
             Text("Posição vertical", color = labelColor)
-            Slider(
+            AppleSlider(
                 value = offset.y.coerceIn(-limit.y, limit.y),
                 onValueChange = { onChange(offset.copy(y = it)) },
                 valueRange = -limit.y..limit.y,
                 enabled = enabled,
-                modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Posição vertical" }
+                controlModifier = Modifier.semantics { contentDescription = "Posição vertical" }
             )
         }
     }

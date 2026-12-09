@@ -7,6 +7,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -25,6 +26,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -42,7 +44,12 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -202,6 +209,7 @@ fun HomeReadingNowComicCard(
         modifier = Modifier
             .fillMaxWidth()
             .contentMaterialSurface(RoundedCornerShape(26.dp))
+            .clickable(onClickLabel = "Abrir edição", role = Role.Button) { onSelectComic(item) }
             .padding(16.dp),
         horizontalArrangement = Arrangement.spacedBy(16.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -218,7 +226,7 @@ fun HomeReadingNowComicCard(
                 .aspectRatio(2f / 3f)
                 .shadow(6.dp, RoundedCornerShape(10.dp))
                 .clip(RoundedCornerShape(10.dp))
-                .clickable { onSelectComic(item) }
+                .clearAndSetSemantics {}
         )
 
         Column(
@@ -226,9 +234,7 @@ fun HomeReadingNowComicCard(
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { onSelectComic(item) }
+                modifier = Modifier.fillMaxWidth()
             ) {
                 com.example.ui.components.HomeSkeletonText(
                     text = if (item.pageCount > 0) {
@@ -267,30 +273,38 @@ fun HomeReadingNowComicCard(
                         .height(6.dp)
                 )
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    com.example.ui.components.HomeSkeletonText(
-                        text = if (item.pageCount > 0) "Pág. ${item.currentPage} de ${item.pageCount}" else "Total de páginas indisponível",
-                        modifier = Modifier.weight(1f),
-                        fontSize = 12.sp,
-                        fontFamily = SpaceGroteskTabularFamily,
-                        fontWeight = FontWeight.Medium,
-                        color = s.textSecondary
-                    )
-
-                    if (item.pageCount > 0) AppleStepper(
-                        modifier = Modifier.homeSkeleton(0.16f),
-                        value = item.currentPage,
-                        min = 0,
-                        max = item.pageCount.coerceAtLeast(1),
-                        step = 5,
-                        onChange = { nextPage ->
-                            onQuickUpdateReadingPage(item, nextPage)
+                BoxWithConstraints(Modifier.fillMaxWidth()) {
+                    val knownTotal = item.pageCount > 0
+                    val pageLabel = if (knownTotal) "Pág. ${item.currentPage} de ${item.pageCount}" else "Total de páginas indisponível"
+                    val labelStyle = LocalTextStyle.current.merge(TextStyle(
+                        fontSize = 12.sp, fontFamily = SpaceGroteskTabularFamily, fontWeight = FontWeight.Medium
+                    ))
+                    val measurer = rememberTextMeasurer(cacheSize = 1)
+                    val available = with(LocalDensity.current) { (maxWidth - 103.dp).roundToPx() }
+                    // The stepper is two 48 dp targets, a 1 dp divider and 6 dp of separation.
+                    val stackStepper = knownTotal && remember(pageLabel, labelStyle, measurer, available) {
+                        measurer.measure(pageLabel, labelStyle, softWrap = false).size.width > available
+                    }
+                    val label: @Composable (Modifier) -> Unit = { modifier ->
+                        com.example.ui.components.HomeSkeletonText(pageLabel, modifier, color = s.textSecondary, style = labelStyle)
+                    }
+                    val stepper: @Composable () -> Unit = {
+                        AppleStepper(
+                            modifier = Modifier.homeSkeleton(0.16f), value = item.currentPage, max = item.pageCount,
+                            step = 5, onChange = { onQuickUpdateReadingPage(item, it) }
+                        )
+                    }
+                    if (stackStepper) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            label(Modifier.fillMaxWidth())
+                            Box(Modifier.align(Alignment.End)) { stepper() }
                         }
-                    )
+                    } else {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            label(Modifier.weight(1f))
+                            if (knownTotal) stepper()
+                        }
+                    }
                 }
             }
         }

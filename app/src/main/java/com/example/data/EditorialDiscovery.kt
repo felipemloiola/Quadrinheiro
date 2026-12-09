@@ -7,7 +7,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
@@ -16,9 +18,22 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import java.io.File
+import kotlin.coroutines.coroutineContext
+
+internal enum class EditorialShelfStatus { Loading, Ready, Empty, Failed }
+
+internal enum class EditorialPageResult { Advanced, Exhausted, Retry }
+
+internal interface ExploreEditorialSource {
+    val titles: List<String>
+    val shelves: StateFlow<Map<String, List<ComicEntry>>>
+    val shelfStatuses: StateFlow<Map<String, EditorialShelfStatus>>
+    suspend fun load(context: Context, retryShelf: String? = null)
+    suspend fun loadMoreForShelf(context: Context, shelfTitle: String, page: Int): EditorialPageResult
+}
 
 /** Editorial queries are independent from search/catalog pagination and personal taste. */
-object EditorialDiscovery {
+internal object EditorialDiscovery : ExploreEditorialSource {
     private const val MAX_CACHE_BYTES = 384 * 1024 // 384 KB
 
     val selections = linkedMapOf(
@@ -118,7 +133,10 @@ object EditorialDiscovery {
         )
     )
     private val mutable = MutableStateFlow<Map<String, List<ComicEntry>>>(emptyMap())
-    val shelves = mutable.asStateFlow()
+    override val titles = selections.keys.toList()
+    override val shelves = mutable.asStateFlow()
+    private val statuses = MutableStateFlow(titles.associateWith { EditorialShelfStatus.Loading })
+    override val shelfStatuses = statuses.asStateFlow()
     private val mutex = Mutex()
     private var attempted = false
 
@@ -217,7 +235,7 @@ object EditorialDiscovery {
         }
     }
 
-    suspend fun load(context: Context, retryShelf: String? = null) = mutex.withLock {
+    override suspend fun load(context: Context, retryShelf: String?) = mutex.withLock {
         if (attempted && retryShelf == null) return@withLock
         runCatching { File(context.filesDir, "discovery-editorial-v2.json").delete() }
         val file = AtomicFile(File(context.filesDir, "discovery-editorial-v3.json"))
@@ -235,34 +253,44 @@ object EditorialDiscovery {
         for ((title, seeds) in selections) {
             if (retryShelf != null && title != retryShelf) continue
             val minSatisfied = minOf(10, (seeds.size * 3) / 4)
-            if (retryShelf == null && (mutable.value[title]?.size ?: 0) >= minSatisfied) continue
+            if (retryShelf == null && (mutable.value[title]?.size ?: 0) >= minSatisfied) {
+                statuses.value = statuses.value + (title to EditorialShelfStatus.Ready)
+                continue
+            }
+            statuses.value = statuses.value + (title to EditorialShelfStatus.Loading)
             val existingKeys = mutable.value[title].orEmpty()
                 .map { PortugueseComicTranslator.canonicalWorkKey(it.displayTitle) }
                 .toHashSet()
             val pendingSeeds = seeds.filter { seed ->
                 PortugueseComicTranslator.canonicalWorkKey(seed) !in existingKeys
             }
+            var receivedAnswer = false
             for (wave in pendingSeeds.chunked(6)) {
-                val entries = coroutineScope {
+                val results = coroutineScope {
                     wave.map { seed -> async {
                         permits.withPermit {
                             var best: ComicEntry? = null
+                            var answered = false
                             try {
-                                withTimeoutOrNull(9500) {
-                                    engine.searchOnlineProgressive(
+                                answered = withTimeoutOrNull(9500) {
+                                    engine.searchForUser(
                                         originalTitles[seed] ?: seed,
                                         searchLanguage = "PT",
-                                        provider = "MULTI"
+                                        provider = "MULTI",
+                                        hdCovers = true
                                     ).collect { batch ->
                                         best = select(seed, listOfNotNull(best) + batch)
                                     }
-                                }
+                                    true
+                                } == true
                             } catch (cancel: CancellationException) { throw cancel }
                             catch (_: Exception) { /* Other editorial selections remain usable. */ }
-                            best
+                            best to answered
                         }
-                    } }.awaitAll().filterNotNull()
+                    } }.awaitAll()
                 }
+                receivedAnswer = receivedAnswer || results.any { it.second }
+                val entries = results.mapNotNull { it.first }
                 if (entries.isNotEmpty()) {
                     val merged = CatalogSearchPolicy.deduplicateByCanonicalWork(
                         mutable.value[title].orEmpty() + entries,
@@ -271,49 +299,59 @@ object EditorialDiscovery {
                     mutable.value = mutable.value + (title to merged)
                 }
             }
-            if (!mutable.value[title].isNullOrEmpty()) {
-                persistCache(file)
+            val status = when {
+                !mutable.value[title].isNullOrEmpty() -> EditorialShelfStatus.Ready
+                receivedAnswer -> EditorialShelfStatus.Empty
+                else -> EditorialShelfStatus.Failed
             }
+            statuses.value = statuses.value + (title to status)
+            if (status == EditorialShelfStatus.Ready) persistCache(file)
         }
         if (retryShelf == null) attempted = true
     }
 
     /** Carrega página complementar sob demanda quando o leitor expande uma coleção editorial. */
-    suspend fun loadMoreForShelf(context: Context, shelfTitle: String, page: Int): Boolean {
-        val queries = paginationQueries[shelfTitle] ?: return false
-        val term = queries[page.coerceAtLeast(0) % queries.size]
-        val engine = MultiApiSearchEngine()
+    override suspend fun loadMoreForShelf(context: Context, shelfTitle: String, page: Int): EditorialPageResult {
+        val queries = paginationQueries[shelfTitle] ?: return EditorialPageResult.Exhausted
+        val lastPage = queries.size * 2 - 1
+        if (page !in 0..lastPage) return EditorialPageResult.Exhausted
+        val term = queries[page % queries.size]
         var fetched = emptyList<ComicEntry>()
-        try {
-            withTimeoutOrNull(8000) {
-                engine.searchOnlineProgressive(term, searchLanguage = "PT", provider = "MULTI").collect { batch ->
-                    if (batch.isNotEmpty()) fetched = batch
-                }
-            }
-            if (page > 0) {
-                val extra = runCatching {
-                    withTimeoutOrNull(5000) {
-                        PortugueseBookSources.googlePortuguese(term, page = page).map(AdditionalCatalogSources::localize)
+        // Each cursor belongs to one source. A cached search cannot stand in for a failed next page.
+        val answered = try {
+            if (page < queries.size) {
+                val engine = MultiApiSearchEngine()
+                withTimeoutOrNull(8000) {
+                    engine.searchForUser(term, searchLanguage = "PT", provider = "MULTI", hdCovers = true).collect { batch ->
+                        if (batch.isNotEmpty()) fetched = batch
                     }
-                }.getOrNull().orEmpty().filter(PortugueseSearchPolicy::accepts)
-                fetched = fetched + extra
+                    true
+                } == true
+            } else {
+                val extra = withTimeoutOrNull(5000) {
+                    PortugueseBookSources.googlePortuguese(term, page = 1)
+                        .map(AdditionalCatalogSources::localize).filter(PortugueseSearchPolicy::accepts)
+                }
+                fetched = extra.orEmpty()
+                extra != null
             }
         } catch (cancel: CancellationException) { throw cancel }
-        catch (_: Exception) { }
+        catch (_: Exception) { false }
 
-        if (fetched.isEmpty()) return false
+        if (!answered && fetched.isEmpty()) return EditorialPageResult.Retry
         return mutex.withLock {
+            coroutineContext.ensureActive()
             val current = mutable.value[shelfTitle].orEmpty()
-            val merged = CatalogSearchPolicy.deduplicateByCanonicalWork(
-                current + fetched.filter { it.coverUrl.isNotBlank() },
-                "PT"
-            ).take(48)
-            val added = merged.size > current.size
-            if (added) {
+            val seen = current.mapTo(mutableSetOf()) { PortugueseComicTranslator.canonicalWorkKey(it.displayTitle) }
+            val additions = CatalogSearchPolicy.deduplicateByCanonicalWork(
+                fetched.filter { it.coverUrl.isNotBlank() }, "PT"
+            ).filter { seen.add(PortugueseComicTranslator.canonicalWorkKey(it.displayTitle)) }
+            val merged = (current + additions).take(48)
+            if (merged.size > current.size) {
                 mutable.value = mutable.value + (shelfTitle to merged)
                 persistCache(AtomicFile(File(context.filesDir, "discovery-editorial-v3.json")))
             }
-            added
+            if (merged.size >= 48 || page == lastPage) EditorialPageResult.Exhausted else EditorialPageResult.Advanced
         }
     }
 }

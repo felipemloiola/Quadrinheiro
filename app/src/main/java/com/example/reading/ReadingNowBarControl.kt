@@ -12,7 +12,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.Text
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -28,6 +27,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.ui.components.AppleToggle
 import com.example.ui.components.BookCover
+import com.example.ui.components.LiquidProgressBar
 import com.example.ui.components.contentMaterialSurface
 import com.example.model.ComicEntry
 import com.example.ui.theme.LocalIOS27Theme
@@ -109,8 +109,8 @@ private fun ReadingLiveUpdatePreview(comic: ComicEntry) {
             Text(comic.displayTitle, color = theme.textPrimary, fontSize = 14.sp,
                 maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
             Text(readingProgressText(comic), color = theme.textSecondary, fontSize = 12.sp)
-            if (comic.pageCount > 0) LinearProgressIndicator(
-                progress = { (comic.currentPage.toFloat() / comic.pageCount).coerceIn(0f, 1f) },
+            if (comic.pageCount > 0) LiquidProgressBar(
+                progress = (comic.currentPage.toFloat() / comic.pageCount).coerceIn(0f, 1f),
                 modifier = Modifier.fillMaxWidth(), color = theme.accent)
         }
     }

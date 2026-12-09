@@ -22,6 +22,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import com.example.ui.theme.LocalAppMotion
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @Immutable
@@ -44,6 +45,80 @@ data class AppPage(val tab: String, val settings: String?, val parent: String?, 
 /** Page navigation owns Back; modal handlers inside a page still take precedence. */
 val LocalPageBackManaged = staticCompositionLocalOf { false }
 internal val LocalBackPreview = compositionLocalOf { false }
+
+@Stable
+class DialogSlideState(
+    offsetFractionState: State<Float>,
+    isClosingState: State<Boolean>,
+    val dismiss: () -> Unit
+) {
+    val offsetFraction: Float by offsetFractionState
+    val isClosing: Boolean by isClosingState
+}
+
+@Composable
+internal fun rememberDialogSlideState(
+    enabled: Boolean = true,
+    animateEnter: Boolean = true,
+    onClose: () -> Unit
+): DialogSlideState {
+    val motion = LocalAppMotion.current
+    val scope = rememberCoroutineScope()
+    val currentMotion by rememberUpdatedState(motion)
+    val close by rememberUpdatedState(onClose)
+    val settle = motion.spring<Float>(Spring.DampingRatioNoBouncy, Spring.StiffnessMediumLow, 0.005f)
+    val currentSettle by rememberUpdatedState(settle)
+    val offset = remember { Animatable(if (motion.reduced || !animateEnter) 0f else 1f) }
+    val isClosingState = remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        if (animateEnter && !currentMotion.reduced) {
+            offset.animateTo(0f, currentSettle)
+        }
+    }
+
+    val dismiss: () -> Unit = remember(scope) {
+        {
+            if (!isClosingState.value) {
+                isClosingState.value = true
+                if (currentMotion.reduced) {
+                    close()
+                } else {
+                    scope.launch {
+                        offset.animateTo(1f, currentSettle)
+                        close()
+                    }
+                }
+            }
+        }
+    }
+
+    PredictiveBackHandler(enabled = enabled && !isClosingState.value) { events ->
+        try {
+            events.collect { event ->
+                if (!isClosingState.value && !currentMotion.reduced) {
+                    offset.snapTo(event.progress.coerceIn(0f, 1f))
+                }
+            }
+            dismiss()
+        } catch (cancelled: CancellationException) {
+            withContext(NonCancellable) {
+                if (!isClosingState.value) {
+                    offset.animateTo(0f, currentSettle)
+                }
+            }
+            throw cancelled
+        }
+    }
+
+    return remember(offset, isClosingState, dismiss) {
+        DialogSlideState(
+            offsetFractionState = offset.asState(),
+            isClosingState = isClosingState,
+            dismiss = dismiss
+        )
+    }
+}
 
 /** Moves a full-screen dialog aside so Android can reveal its existing parent window. */
 @Composable

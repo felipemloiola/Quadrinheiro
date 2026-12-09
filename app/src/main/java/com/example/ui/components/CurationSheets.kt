@@ -1,5 +1,8 @@
 package com.example.ui.components
 
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.rememberScrollState
@@ -19,6 +22,7 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -66,6 +70,8 @@ import com.example.model.ReaderProfile
 import com.example.ui.screens.ComicDetailDialog
 import com.example.ui.theme.LocalIOS27Theme
 import com.example.ui.screens.SettingsBackButton
+import com.example.ui.screens.rememberNavigationGlass
+import com.example.ui.screens.rememberScrollEdgeFraction
 import com.example.ui.screens.rememberScrollCollapsed
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.CancellationException
@@ -79,6 +85,11 @@ internal class CurationPanelState {
     private var after:()->Unit={}
     private var completed=false
     fun close(afterClose:()->Unit={}) {if(request==0){after=afterClose;request++}}
+    fun closeAndCommit(commit: () -> Unit) {
+        if (request != 0) return
+        close()
+        commit()
+    }
     fun complete(onClose:()->Unit){if(completed)return;completed=true;val callback=after;after={};onClose();callback()}
 }
 @Composable internal fun rememberCurationPanelState()=remember {CurationPanelState()}
@@ -94,16 +105,23 @@ internal val LocalCurationPageDepth=staticCompositionLocalOf {0}
     enabled:Boolean=true, valueLabel:String?=null, selectionMenu:Boolean=false) {
     val host=LocalLiquidGlassMenuHost.current
     val id=remember {java.util.UUID.randomUUID().toString()}
+    val triggerFocus = remember { FocusRequester() }
     var bounds by remember {mutableStateOf(IntRect.Zero)}
     val latestItems by rememberUpdatedState(items)
-    DisposableEffect(host,id) {onDispose {host?.dismissMenu(id)}}
-    val trigger=modifier.onGloballyPositioned {
+    DisposableEffect(host,id) {onDispose {host?.dismissMenu(id, restoreFocus = false)}}
+    val trigger=modifier.focusRequester(triggerFocus).onGloballyPositioned {
         val point=it.positionInRoot()
         bounds=IntRect(point.x.toInt(),point.y.toInt(),point.x.toInt()+it.size.width,point.y.toInt()+it.size.height)
         host?.updateAnchorBounds(id,bounds)
     }
     val open = {
-        if(bounds.width>0 && bounds.height>0)host?.showMenu(LiquidGlassMenuRequest(id,bounds,label,LucideIcons.MoreEllipsis,latestItems,{},selectionMenu))
+        if (bounds.width > 0 && bounds.height > 0) {
+            host?.showMenu(LiquidGlassMenuRequest(
+                id, bounds, label, LucideIcons.MoreEllipsis, latestItems, {},
+                selectionMenu = selectionMenu,
+                restoreTriggerFocus = { triggerFocus.requestFocus() }
+            ))
+        }
         Unit
     }
     val theme = LocalIOS27Theme.current
@@ -112,7 +130,7 @@ internal val LocalCurationPageDepth=staticCompositionLocalOf {0}
             icon = LucideIcons.MoreEllipsis,
             contentDescription = label,
             onClick = open,
-            modifier = modifier,
+            modifier = modifier.focusRequester(triggerFocus),
             size = 40.dp,
             enabled = enabled,
             menuId = id,
@@ -138,7 +156,9 @@ internal val LocalCurationPageDepth=staticCompositionLocalOf {0}
 internal fun CurationSheet(title: String, onClose: () -> Unit, busy: Boolean=false, error: String?=null, reopenKey: Int=0,
     actionLabel: String?=null, actionEnabled: Boolean=true, onAction: ()->Unit={}, headerActions:@Composable RowScope.()->Unit={},
     panel:CurationPanelState=rememberCurationPanelState(),compact:Boolean=false,onCloseRequest:(()->Unit)?=null,menus:Boolean=false,
-    glass: Boolean = false,
+    glass: Boolean = false, showTitle: Boolean = true,
+    editorialHeader: Boolean = false,
+    headerContent: @Composable ColumnScope.() -> Unit = {},
     content: @Composable ColumnScope.() -> Unit) {
     val requestClose=remember {mutableStateOf<()->Unit>({})}
     val contentDensity=LocalDensity.current
@@ -149,8 +169,10 @@ internal fun CurationSheet(title: String, onClose: () -> Unit, busy: Boolean=fal
         val opaque=com.example.ui.theme.LocalAppSettings.current.reduceTransparency
         val glassEnabled = glass && !opaque
         val ambientBackdrop = if (glassEnabled) rememberLayerBackdrop() else null
-        val glassShape = ContinuousRoundedRectangle(16.dp)
+        val glassShape = ContinuousRoundedRectangle(if (editorialHeader) 32.dp else 16.dp)
+        val contentShape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
         val lightSurface = theme.bgPrimary.luminance() > .5f
+        if (editorialHeader) FullScreenDialogWindow(lightStatusBar = lightSurface)
         val childPage=LocalCurationPageDepth.current>0 && !compact
         val menuHost=remember {LiquidGlassMenuHostState()}
         val menuBackdrop=if(menus)rememberLayerBackdrop() else null
@@ -170,14 +192,19 @@ internal fun CurationSheet(title: String, onClose: () -> Unit, busy: Boolean=fal
         SideEffect {requestClose.value={if(!busy && panel.request==0){if(onCloseRequest!=null)onCloseRequest() else panel.close()}}}
         BackHandler(enabled=busy || panel.request>0) {}
         BackHandler(enabled=!busy && onCloseRequest!=null && panel.request==0) {onCloseRequest?.invoke()}
-        LaunchedEffect(panel.request){if(panel.request>0)sheet.dismiss()}
+        LaunchedEffect(panel.request, sheet){if(panel.request>0)sheet.dismiss()}
         LaunchedEffect(error,reopenKey) {if(panel.request==0 && (error!=null || reopenKey>0))sheet.enter()}
         val screenHeight=with(LocalDensity.current) {LocalConfiguration.current.screenHeightDp.dp.toPx()}
         val screenWidth=with(LocalDensity.current) {LocalConfiguration.current.screenWidthDp.dp.toPx()}
         val restOffset=screenHeight*(1-fraction)
         CompositionLocalProvider(LocalLiquidGlassMenuHost provides if (menus) menuHost else null) {
         Box(Modifier.fillMaxSize()) {
-        BoxWithConstraints(Modifier.fillMaxSize().then(if(menuBackdrop!=null)Modifier.layerBackdrop(menuBackdrop,reuseRecordedContent=true,freezeSnapshot=menuHost.currentRequest!=null) else Modifier).statusBarsPadding().imePadding()) {
+        if (editorialHeader) {
+            Spacer(Modifier.fillMaxWidth().windowInsetsTopHeight(WindowInsets.statusBars).background(theme.bgPrimary))
+        }
+        // Keep the source live as its label fades into the menu. A frozen source retains a second label.
+        val recordedContent = if (menuBackdrop != null) Modifier.layerBackdrop(menuBackdrop, reuseRecordedContent = true) else Modifier
+        BoxWithConstraints(Modifier.fillMaxSize().then(recordedContent).statusBarsPadding().imePadding()) {
             if (ambientBackdrop != null) {
                 // The dialog has its own window. Record one ambient source in the dialog's root.
                 Box(Modifier.matchParentSize().layerBackdrop(ambientBackdrop, reuseRecordedContent = true)
@@ -195,10 +222,12 @@ internal fun CurationSheet(title: String, onClose: () -> Unit, busy: Boolean=fal
                     .clip(glassShape)
                     .background(Brush.verticalGradient(listOf(Color.Transparent, theme.bgPrimary.copy(alpha = .52f))))
                 glass -> Modifier.clip(glassShape).background(theme.bgPrimary)
-                else -> Modifier.background(theme.bgPrimary,RoundedCornerShape(topStart=28.dp,topEnd=28.dp))
+                else -> (if (editorialHeader) Modifier.clip(contentShape) else Modifier).background(theme.bgPrimary, contentShape)
                     .then(if(opaque) Modifier else Modifier.liquidGlassRegistrationSheet(cornerRadiusDp=28f, edgeHighlight=false))
             }
-            Column((if(compact)Modifier.align(Alignment.BottomCenter).fillMaxWidth().heightIn(max=maxHeight*.85f) else Modifier.fillMaxSize().padding(top=8.dp))
+            val panelWidth = if (editorialHeader) Modifier.widthIn(max = 640.dp) else Modifier
+            Column((if (compact) Modifier.align(Alignment.BottomCenter).then(panelWidth).fillMaxWidth().heightIn(max = maxHeight * .85f)
+                else Modifier.align(Alignment.TopCenter).then(panelWidth).fillMaxSize().padding(top = 8.dp))
                 .then(if (glass) Modifier.padding(horizontal = 8.dp) else Modifier)
                 .onSizeChanged {panelHeight=it.height.toFloat()}
                 .graphicsLayer {
@@ -212,8 +241,9 @@ internal fun CurationSheet(title: String, onClose: () -> Unit, busy: Boolean=fal
                 }
                 .then(material)
                 .pointerInput(Unit) {awaitEachGesture {awaitFirstDown(requireUnconsumed=false);waitForUpOrCancellation()}}.navigationBarsPadding().padding(bottom=16.dp)) {
+                Column(Modifier.fillMaxWidth().then(if (editorialHeader) Modifier.background(theme.bgPrimary) else Modifier)) {
                 Box(Modifier.fillMaxWidth()) {
-                    if (ambientBackdrop != null) {
+                    if (ambientBackdrop != null && !editorialHeader) {
                         ProgressiveBlurContent(
                             backdrop = ambientBackdrop,
                             direction = ProgressiveBlurDirection.TopToBottom,
@@ -222,23 +252,47 @@ internal fun CurationSheet(title: String, onClose: () -> Unit, busy: Boolean=fal
                             modifier = Modifier.matchParentSize()
                         )
                     }
-                    Row(Modifier.fillMaxWidth().then(if(busy || childPage || panel.request>0)Modifier else sheet.dragModifier)
-                    .padding(start=14.dp,end=24.dp,top=8.dp,bottom=6.dp),verticalAlignment=Alignment.CenterVertically) {
-                    IconButton(
-                        enabled = !busy && panel.request == 0,
-                        onClick = { requestClose.value() },
-                        modifier = Modifier.size(48.dp).semantics { contentDescription = "Fechar" }
-                    ) {
-                        Icon(LucideIcons.X, null, tint = theme.textSecondary)
+                    Column {
+                        if (editorialHeader && !childPage) {
+                            Box(Modifier.fillMaxWidth().then(if (busy || panel.request > 0) Modifier else sheet.dragModifier)
+                                .padding(vertical = 6.dp), contentAlignment = Alignment.Center) {
+                                Box(Modifier.size(width = 60.dp, height = 4.dp).background(theme.textSecondary.copy(alpha = .38f), CircleShape))
+                            }
+                        }
+                        Row(Modifier.fillMaxWidth().then(if(busy || childPage || panel.request>0)Modifier else sheet.dragModifier)
+                        .padding(start=14.dp,end=24.dp,top=if (editorialHeader) 2.dp else 8.dp,
+                            bottom=if (editorialHeader) 2.dp else 6.dp),verticalAlignment=Alignment.CenterVertically) {
+                            if (editorialHeader) {
+                                LiquidMorphingIconButton(
+                                    icon = LucideIcons.X, contentDescription = "Fechar",
+                                    onClick = { requestClose.value() }, enabled = !busy && panel.request == 0,
+                                    modifier = Modifier.size(48.dp), size = 36.dp
+                                )
+                            } else {
+                                IconButton(
+                                    enabled = !busy && panel.request == 0,
+                                    onClick = { requestClose.value() },
+                                    modifier = Modifier.size(48.dp).semantics { contentDescription = "Fechar" }
+                                ) {
+                                    Icon(LucideIcons.X, null, tint = theme.textSecondary)
+                                }
+                            }
+                            if (showTitle) {
+                                Text(title,Modifier.weight(1f).semantics { heading() },color=theme.textPrimary,fontWeight=FontWeight.SemiBold,fontSize=18.sp,
+                                    maxLines=if (editorialHeader) Int.MAX_VALUE else 1,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                            } else {
+                                Spacer(Modifier.weight(1f))
+                            }
+                            headerActions()
+                            actionLabel?.let { label ->
+                                val enabled = actionEnabled && !busy && panel.request==0
+                                CurationGlassAction(label, onAction, Modifier.padding(start = 8.dp),
+                                    enabled = enabled, primary = true)
+                            }
+                        }
                     }
-                    Text(title,Modifier.weight(1f),color=theme.textPrimary,fontWeight=FontWeight.SemiBold,fontSize=18.sp,maxLines=1,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-                    headerActions()
-                    actionLabel?.let { label ->
-                        val enabled = actionEnabled && !busy && panel.request==0
-                        CurationGlassAction(label, onAction, Modifier.padding(start = 8.dp),
-                            enabled = enabled, primary = true)
-                    }
-                    }
+                }
+                headerContent()
                 }
                 content()
             }
@@ -250,6 +304,12 @@ internal fun CurationSheet(title: String, onClose: () -> Unit, busy: Boolean=fal
         }
     }
 }
+
+@Composable
+internal fun Modifier.editorialSheetBody(): Modifier =
+    padding(horizontal = 12.dp)
+        .clip(RoundedCornerShape(14.dp))
+        .background(LocalIOS27Theme.current.bgPrimary)
 
 @Composable
 internal fun Modifier.curationPickerCard(): Modifier {
@@ -408,7 +468,7 @@ fun PersonalListsScreen(library: List<ComicEntry>, controller: CurationControlle
     onSection: (String)->Unit, onBack: ()->Unit, onComic: (ComicEntry)->Unit, onConnectAccount: (()->Unit)?=null,
     searchCatalog: ((String) -> Flow<List<ComicEntry>>)? = null, showLibraryHeader: Boolean = true,
     profile: ReaderProfile = ReaderProfile(), onShareComic: (ComicEntry) -> Unit = {},
-    listState: LazyListState = rememberLazyListState()) {
+    listState: LazyListState = rememberLazyListState(), libraryHeader: (@Composable () -> Unit)? = null) {
     val state by controller.state.collectAsStateWithLifecycle()
     val t=LocalIOS27Theme.current
     val scope=rememberCoroutineScope()
@@ -426,31 +486,39 @@ fun PersonalListsScreen(library: List<ComicEntry>, controller: CurationControlle
         destination = target
         editing = list
     }
-    Column(Modifier.fillMaxSize().padding(horizontal=16.dp).padding(top=12.dp)) {
-        if (showLibraryHeader) {
-        SettingsBackButton(onBack,collapsed=backCollapsed,label="Perfil")
-        Spacer(Modifier.height(16.dp))
-        Row(Modifier.fillMaxWidth().padding(bottom=14.dp),verticalAlignment=Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("Suas coleções",color=t.textSecondary,fontSize=12.sp,fontWeight=FontWeight.Medium)
-                Text("Biblioteca",color=t.textPrimary,fontWeight=FontWeight.Bold,fontSize=28.sp,letterSpacing=(-.5).sp)
+    val glass = if (showLibraryHeader) rememberNavigationGlass() else null
+    val backFraction = rememberScrollEdgeFraction(listState)
+    Box(Modifier.fillMaxSize()) {
+        LazyColumn(Modifier.fillMaxSize().then(glass?.content ?: Modifier).testTag("lists_page"), state = listState,
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 110.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            item(key = "lists-heading") {
+                Column(Modifier.fillMaxWidth()) {
+                    libraryHeader?.invoke()
+                    if (showLibraryHeader) {
+                        Spacer(Modifier.height(64.dp))
+                        Row(Modifier.fillMaxWidth().padding(bottom=14.dp),verticalAlignment=Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text("Suas coleções",color=t.textSecondary,fontSize=12.sp,fontWeight=FontWeight.Medium)
+                                Text("Biblioteca",color=t.textPrimary,fontWeight=FontWeight.Bold,fontSize=28.sp,letterSpacing=(-.5).sp)
+                            }
+                            IconButton(onClick={openEditor(ComicList())},enabled=!state.loading && !state.saving) { Icon(Icons.Default.Add,"Criar lista",tint=t.textPrimary) }
+                        }
+                        HorizontalDivider(color=t.divider,thickness=.5.dp)
+                        Spacer(Modifier.height(16.dp))
+                        AppleSegmentedPicker(value="lists",onChange=onSection,options=listOf(SegmentOption("shelf","Estante",LucideIcons.Library),SegmentOption("diary","Diário",LucideIcons.Calendar),SegmentOption("lists","Listas",Icons.Default.FormatListNumbered)))
+                    } else if (active.isNotEmpty() || drafts.isNotEmpty()) {
+                        TextButton(onClick={openEditor(ComicList())},enabled=!state.loading && !state.saving,modifier=Modifier.align(Alignment.End)) {
+                            Icon(Icons.Default.Add,null,modifier=Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Criar lista")
+                        }
+                    }
+                    CurationError(controller)
+                    if(state.error!=null) TextButton(onClick={controller.load(true)}) {Text("Tentar novamente",color=t.textPrimary)}
+                    if(state.localOnly && state.owner!="guest_local") Text("Listas salvas nesta conta, neste aparelho",color=t.textSecondary,fontSize=12.sp,modifier=Modifier.padding(top=12.dp))
+                }
             }
-            IconButton(onClick={openEditor(ComicList())},enabled=!state.loading && !state.saving) { Icon(Icons.Default.Add,"Criar lista",tint=t.textPrimary) }
-        }
-        HorizontalDivider(color=t.divider,thickness=.5.dp)
-        Spacer(Modifier.height(16.dp))
-        AppleSegmentedPicker(value="lists",onChange=onSection,options=listOf(SegmentOption("shelf","Estante",LucideIcons.Library),SegmentOption("diary","Diário",LucideIcons.Calendar),SegmentOption("lists","Listas",Icons.Default.FormatListNumbered)))
-        } else if (active.isNotEmpty() || drafts.isNotEmpty()) {
-            TextButton(onClick={openEditor(ComicList())},enabled=!state.loading && !state.saving,modifier=Modifier.align(Alignment.End)) {
-                Icon(Icons.Default.Add,null,modifier=Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("Criar lista")
-            }
-        }
-        CurationError(controller)
-        if(state.error!=null) TextButton(onClick={controller.load(true)}) {Text("Tentar novamente",color=t.textPrimary)}
-        if(state.localOnly && state.owner!="guest_local") Text("Listas salvas nesta conta, neste aparelho",color=t.textSecondary,fontSize=12.sp,modifier=Modifier.padding(top=12.dp))
-        LazyColumn(Modifier.testTag("lists_page"), state=listState, contentPadding=PaddingValues(top=16.dp,bottom=110.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
             items(drafts,key={"draft:${it.id}"}) {pending ->
                 CompactListRow(pending,{openEditor(pending)},trailing="Continuar rascunho · ${pending.items.size} HQs")
             }
@@ -465,6 +533,10 @@ fun PersonalListsScreen(library: List<ComicEntry>, controller: CurationControlle
             if(featured!=null) item(key="featured:${featured.id}") {FeaturedListCard(featured,{viewing=featured})}
             items(compactLists,key={it.id}) {list -> CompactListRow(list,{viewing=list})}
         }
+        if (glass != null) SettingsBackButton(onBack,
+            Modifier.align(Alignment.TopStart).padding(start = 16.dp, top = 12.dp),
+            collapsed = backCollapsed, label = "Perfil", backdrop = glass.backdrop,
+            collapseFraction = { backFraction.value })
     }
     viewing?.let {selected ->
         val list=active.firstOrNull {it.id==selected.id}
@@ -699,8 +771,8 @@ internal fun ListEditor(initial: ComicList, library: List<ComicEntry>, controlle
                         }
                         CurationActionMenu("Opções de ${entry.title}",listOf(
                             LiquidGlassMenuItemData("Mover",Icons.Outlined.SwapVert) {moving=entry;position="${index+1}"},
-                            LiquidGlassMenuItemData("Editar nota",Icons.Outlined.Edit) {noting=entry;note=entry.note},
-                            LiquidGlassMenuItemData("Remover da lista",Icons.Outlined.RemoveCircleOutline) {draft=draft.copy(items=draft.items.filterNot {it.key==entry.key})}
+                            LiquidGlassMenuItemData("Editar nota",Icons.Outlined.Edit, showDividerBelow = true) {noting=entry;note=entry.note},
+                            LiquidGlassMenuItemData("Remover da lista",Icons.Outlined.RemoveCircleOutline, destructive = true) {draft=draft.copy(items=draft.items.filterNot {it.key==entry.key})}
                         ),Modifier.testTag("list_item_options_${entry.key}"),enabled=!state.saving)
                     }
                     if(entry.note.isNotBlank()) Text(entry.note,color=t.textSecondary,modifier=Modifier.padding(top=8.dp))

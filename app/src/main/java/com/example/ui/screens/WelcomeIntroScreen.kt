@@ -5,7 +5,9 @@ import androidx.compose.animation.*
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.CloudSync
@@ -17,7 +19,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -34,7 +39,9 @@ fun WelcomeIntroScreen(onContinue: () -> Unit) {
     val theme = LocalIOS27Theme.current
     val s = LocalAppleMaterials.current.scheme
     var isFeaturesView by remember { mutableStateOf(false) }
+    val scrollState = rememberScrollState()
     BackHandler(isFeaturesView) { isFeaturesView = false }
+    LaunchedEffect(isFeaturesView) { scrollState.scrollTo(0) }
     val logoSize by animateDpAsState(if (isFeaturesView) 44.dp else 96.dp, motion.spring(1f, 650f), label = "welcomeLogoSize")
     val features = remember(s.isLight) {
         listOf(
@@ -70,8 +77,8 @@ fun WelcomeIntroScreen(onContinue: () -> Unit) {
         androidx.compose.ui.graphics.lerp(theme.bgPrimary, theme.accent, 0.04f), theme.bgPrimary)))
         .windowInsetsPadding(WindowInsets.safeDrawing).padding(horizontal = 28.dp).testTag("welcome_intro_root"),
         contentAlignment = Alignment.Center) {
-        val compactWelcome = maxHeight < 680.dp || androidx.compose.ui.platform.LocalDensity.current.fontScale > 1.15f
-        Column(Modifier.widthIn(max = 520.dp).fillMaxWidth().heightIn(min = maxHeight)
+        val compactWelcome = maxHeight < 680.dp || LocalDensity.current.fontScale > 1.15f
+        Column(Modifier.widthIn(max = 520.dp).fillMaxWidth().verticalScroll(scrollState).heightIn(min = maxHeight)
             .padding(vertical = 18.dp), horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center) {
             QuadrinheiroLogo(variant = QuadrinheiroLogoVariant.Primary, titleVisible = false,
@@ -83,7 +90,7 @@ fun WelcomeIntroScreen(onContinue: () -> Unit) {
             }, label = "welcomeStage") { featuresVisible ->
                 Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
                     if (featuresVisible) Text("Bem-vindo ao", fontSize = 25.sp, fontWeight = FontWeight.Bold,
-                        color = theme.textPrimary, textAlign = TextAlign.Center)
+                        color = theme.textPrimary, textAlign = TextAlign.Center, modifier = Modifier.semantics { heading() })
                     QuadrinheiroBrandText(text = "Quadrinheiro", fontSize = 34.sp, color = theme.textPrimary,
                         modifier = Modifier.testTag("welcome_brand"))
                     if (!featuresVisible) {

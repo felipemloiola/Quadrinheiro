@@ -14,6 +14,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -232,9 +235,9 @@ private fun CommunityComments(
         }
     }
     LaunchedEffect(post.id) { load(true) }
-    CurationSheet("Comentários", onClose, glass = true) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)) {
+    CurationSheet("Comentários", onClose, glass = true, editorialHeader = true, headerContent = {
+        Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(post.title, style = MaterialTheme.typography.titleSmall, color = t.textSecondary)
             key(uid, post.id) {
                 CommunityCommentComposer(enabled = !loading, onRefresh = { load(true) }) { text ->
@@ -246,44 +249,47 @@ private fun CommunityComments(
                     }
                 }
             }
-            LazyColumn(Modifier.weight(1f, fill = false), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                items(comments, key = { it.id }) { comment ->
-                    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(comment.author, color = t.textSecondary, fontSize = 13.sp)
-                        Text(comment.body, color = t.textPrimary)
-                        if (comment.ownerId == uid || post.ownerId == uid) CurationGlassAction("Excluir", onClick = {
-                            scope.launch {
-                                try {
-                                    deleteFailed = false
-                                    if (comment.id.startsWith("local_c_")) {
-                                        check(repo.activeAccountUid() == uid)
-                                        CommunityAutoSync.deleteLocalComment(storage, post.id, comment.id)
-                                    } else {
-                                        repo.deleteComment(uid, post.id, comment.id)
-                                    }
-                                    comments = comments.filterNot { it.id == comment.id }
-                                } catch (_: TimeoutCancellationException) {
-                                    deleteFailed = true
-                                    load(true)
-                                } catch (cancel: CancellationException) {
-                                    throw cancel
-                                } catch (_: Exception) {
-                                    deleteFailed = true
+        }
+    }) {
+        LazyColumn(Modifier.fillMaxWidth().weight(1f).editorialSheetBody(),
+            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            items(comments, key = { it.id }) { comment ->
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(comment.author, color = t.textSecondary, fontSize = 13.sp)
+                    Text(comment.body, color = t.textPrimary)
+                    if (comment.ownerId == uid || post.ownerId == uid) CurationGlassAction("Excluir", onClick = {
+                        scope.launch {
+                            try {
+                                deleteFailed = false
+                                if (comment.id.startsWith("local_c_")) {
+                                    check(repo.activeAccountUid() == uid)
+                                    CommunityAutoSync.deleteLocalComment(storage, post.id, comment.id)
+                                } else {
+                                    repo.deleteComment(uid, post.id, comment.id)
                                 }
+                                comments = comments.filterNot { it.id == comment.id }
+                            } catch (_: TimeoutCancellationException) {
+                                deleteFailed = true
+                                load(true)
+                            } catch (cancel: CancellationException) {
+                                throw cancel
+                            } catch (_: Exception) {
+                                deleteFailed = true
                             }
-                        })
-                        HorizontalDivider(color = t.divider)
-                    }
+                        }
+                    })
+                    HorizontalDivider(color = t.divider)
                 }
-                item {
-                    if (deleteFailed) Text("Não foi possível excluir o comentário.", color = t.textSecondary)
-                    if (loading) LoadingSpinner(Modifier.size(24.dp), color = t.accent)
-                    else if (commentLoadFailure != null) {
-                        Text("Não foi possível carregar os comentários.", color = t.textSecondary)
-                        LiquidGlassPillButton("Tentar novamente", onClick = { load(commentLoadFailure ?: false) })
-                    } else if (more) LiquidGlassPillButton("Carregar comentários", onClick = { load() })
-                    else if (comments.isEmpty()) Text("Ainda não há comentários.", color = t.textSecondary)
-                }
+            }
+            item {
+                if (deleteFailed) Text("Não foi possível excluir o comentário.", color = t.textSecondary)
+                if (loading) LoadingSpinner(Modifier.size(24.dp), color = t.accent)
+                else if (commentLoadFailure != null) {
+                    Text("Não foi possível carregar os comentários.", color = t.textSecondary)
+                    LiquidGlassPillButton("Tentar novamente", onClick = { load(commentLoadFailure ?: false) })
+                } else if (more) LiquidGlassPillButton("Carregar comentários", onClick = { load() })
+                else if (comments.isEmpty()) Text("Ainda não há comentários.", color = t.textSecondary)
             }
         }
     }
@@ -300,8 +306,11 @@ internal fun CommunityCommentComposer(enabled: Boolean, onRefresh: () -> Unit, o
         AppleTextField(body, {
             body = it.take(1200)
             sendError = null
-        }, "Adicione um comentário", usePlaceholderAsLabel = true)
-        sendError?.let { Text(it, color = theme.textSecondary) }
+        }, "Adicione um comentário", modifier = Modifier.fillMaxWidth()
+            .contentMaterialSurface(RoundedCornerShape(16.dp)), usePlaceholderAsLabel = true)
+        sendError?.let {
+            Text(it, color = theme.textSecondary, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+        }
         LiquidGlassPillButton(
             label = when {
                 sending -> "Enviando…"
@@ -310,7 +319,8 @@ internal fun CommunityCommentComposer(enabled: Boolean, onRefresh: () -> Unit, o
             },
             prominent = true,
             enabled = enabled && body.isNotBlank() && !sending,
-            onClick = {
+            onClick = send@{
+                if (sending) return@send
                 val submittedBody = body
                 sending = true
                 sendError = null

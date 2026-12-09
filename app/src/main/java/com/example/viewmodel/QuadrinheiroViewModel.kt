@@ -485,13 +485,6 @@ class QuadrinheiroViewModel(
 
         viewModelScope.launch(Dispatchers.IO) {
             runCatching { com.example.data.ModernCatalog.restoreFromDiskCache(storage) }
-            runCatching {
-                com.example.ui.components.ProfileBitmapMemoryCache.prewarmAll(
-                    listOf(_profile.value.avatarUrl, _appSettings.value.profileBannerUrl) +
-                        _appSettings.value.profileShowcaseDetails.values
-                )
-                com.example.data.CharacterDirectory.preload(appContext)
-            }
             delay(600)
             // Se houver itens sujos pendentes de sessão offline anterior e não estiver em modo convidado, agenda o WorkManager
             if (!storage.isGuestMode() && (initial.comics.any { it.isDirty } || initial.profile.isDirty)) {

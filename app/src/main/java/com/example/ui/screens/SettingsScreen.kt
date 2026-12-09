@@ -25,9 +25,11 @@ import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -70,6 +72,7 @@ import androidx.compose.material.icons.filled.Upload
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import coil.compose.AsyncImage
 import androidx.compose.runtime.Composable
@@ -91,8 +94,13 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -247,15 +255,15 @@ fun SettingsTabScreen(
     }
 
     val isSliderActive = com.kyant.backdrop.catalog.components.SliderTouchLock.isAnySliderActive
-    val backCollapsed by remember(listState) { androidx.compose.runtime.derivedStateOf {
-        listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 24
-    } }
+    val backFraction = rememberScrollEdgeFraction(listState, 24.dp)
+    val backCollapsed by remember(backFraction) { derivedStateOf { backFraction.value >= .5f } }
+    val navigationGlass = rememberNavigationGlass()
 
     Box(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
             state = listState,
             userScrollEnabled = !isSliderActive,
-            modifier = Modifier.fillMaxSize().testTag("settings_list"),
+            modifier = Modifier.fillMaxSize().then(navigationGlass.content).testTag("settings_list"),
             contentPadding = PaddingValues(
                 start = 16.dp,
                 end = 16.dp,
@@ -995,7 +1003,7 @@ fun SettingsTabScreen(
                                     color = s.textPrimary
                                 )
                                 Text(
-                                    text = "O iOS ajusta automaticamente as bordas especulares, o desfoque de fundo e o peso da fonte conforme suas preferências visuais abaixo.",
+                                    text = "Ajuste o contraste dos controles e a transparência das superfícies.",
                                     fontSize = 12.sp,
                                     lineHeight = 18.sp,
                                     color = s.textSecondary
@@ -1031,7 +1039,7 @@ fun SettingsTabScreen(
                                     HorizontalDivider(color = mat.dividerColor, thickness = 0.5.dp)
                                     SettingsToggleItem(
                                         title = "Texto em negrito",
-                                        subtitle = "Aplica peso extra na tipografia SF Pro em todas as abas",
+                                        subtitle = "Aumenta o peso do texto no aplicativo",
                                         checked = appSettings.boldText,
                                         onChange = { v -> viewModel.updateSettings { it.copy(boldText = v) } }
                                     )
@@ -1185,6 +1193,7 @@ fun SettingsTabScreen(
                                         title = "Exibir 'Lendo agora' junto ao menu",
                                         subtitle = "Mostra ou oculta a barra da HQ em leitura junto ao menu inferior",
                                         checked = appSettings.showBottomAccessory,
+                                        toggleOnRow = false,
                                         onChange = { v -> viewModel.updateSettings { it.copy(showBottomAccessory = v) } }
                                     )
                                     HorizontalDivider(color = mat.dividerColor, thickness = 0.5.dp)
@@ -1205,6 +1214,7 @@ fun SettingsTabScreen(
                                         title = "Minimizar barra de abas ao rolar",
                                         subtitle = "Recua a Tab Bar inferior durante a leitura da estante",
                                         checked = appSettings.minimizeTabBarOnScroll,
+                                        toggleOnRow = false,
                                         onChange = { v -> viewModel.updateSettings { it.copy(minimizeTabBarOnScroll = v) } }
                                     )
                                     HorizontalDivider(color = mat.dividerColor, thickness = 0.5.dp)
@@ -1483,18 +1493,11 @@ fun SettingsTabScreen(
                                                 color = s.textPrimary
                                             )
                                             Text(
-                                                text = "Exibe edições em português na busca",
+                                                text = "Português (Brasil)",
                                                 fontSize = 12.sp,
                                                 color = s.textSecondary
                                             )
                                         }
-                                        AppleMenuPicker(
-                                            value = "PT",
-                                            onChange = { v -> viewModel.updateSettings { it.copy(searchLanguage = v) } },
-                                            options = listOf(
-                                                SegmentOption("PT", "Português (Brasil)", Icons.AutoMirrored.Filled.MenuBook)
-                                            )
-                                        )
                                     }
                                     HorizontalDivider(color = mat.dividerColor, thickness = 0.5.dp)
                                     Row(
@@ -2287,11 +2290,15 @@ fun SettingsTabScreen(
         if (settingsSubPage == null) {
             SettingsBackButton(onBack = { viewModel.switchMainTab("profile") }, label = "Perfil",
                 collapsed = backCollapsed,
+                backdrop = navigationGlass.backdrop,
+                collapseFraction = { backFraction.value },
                 modifier = Modifier.align(Alignment.TopStart).padding(start = 16.dp, top = 12.dp))
         }
         if (settingsSubPage != null) {
             SettingsBackButton(onBack = viewModel::goBackSettings,
                 collapsed = backCollapsed,
+                backdrop = navigationGlass.backdrop,
+                collapseFraction = { backFraction.value },
                 label = if (settingsParentPage == "appearance") "Aparência" else "Ajustes",
                 modifier = Modifier.align(Alignment.TopStart).padding(start = 16.dp, top = 12.dp))
         }
@@ -2311,7 +2318,7 @@ fun SettingsTabScreen(
 }
 
 @Composable
-private fun SettingsMenuRow(
+internal fun SettingsMenuRow(
     squircleColors: List<Color> = emptyList(),
     icon: @Composable () -> Unit,
     title: String,
@@ -2323,43 +2330,43 @@ private fun SettingsMenuRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable { onClick() }
+            .clickable(role = Role.Button, onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 14.dp),
         horizontalArrangement = Arrangement.spacedBy(14.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         SettingsSquircleIcon(colors = squircleColors, content = icon)
 
-        Row(
-            modifier = Modifier.weight(1f),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                Text(
-                    text = title,
-                    fontSize = 16.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    fontWeight = FontWeight.Medium,
-                    color = themeColors.textPrimary
+        BoxWithConstraints(Modifier.weight(1f)) {
+            val textStyle = LocalTextStyle.current
+            val titleStyle = textStyle.merge(TextStyle(fontSize = 16.sp, fontWeight = FontWeight.Medium))
+            val secondaryStyle = textStyle.merge(TextStyle(fontSize = 13.sp))
+            val measurer = rememberTextMeasurer(cacheSize = 3)
+            val gap = with(LocalDensity.current) { 8.dp.roundToPx() }
+            val stackValue = remember(title, subtitle, trailingValue, measurer, titleStyle, secondaryStyle,
+                constraints.maxWidth, gap) {
+                val labelWidth = maxOf(
+                    measurer.measure(title, titleStyle, softWrap = false).size.width,
+                    subtitle?.let { measurer.measure(it, secondaryStyle, softWrap = false).size.width } ?: 0
                 )
-                if (!subtitle.isNullOrBlank()) {
-                    Text(
-                        text = subtitle,
-                        fontSize = 13.sp,
-                        color = themeColors.textSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                trailingValue.isNotBlank() &&
+                    labelWidth + gap + measurer.measure(trailingValue, secondaryStyle, softWrap = false).size.width > constraints.maxWidth
+            }
+            val labels: @Composable () -> Unit = {
+                Text(title, style = titleStyle, color = themeColors.textPrimary)
+                if (!subtitle.isNullOrBlank()) Text(subtitle, style = secondaryStyle, color = themeColors.textSecondary)
+            }
+            if (stackValue) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    labels()
+                    Text(trailingValue, style = secondaryStyle, color = themeColors.textSecondary)
+                }
+            } else {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) { labels() }
+                    if (trailingValue.isNotBlank()) Text(trailingValue, style = secondaryStyle, color = themeColors.textSecondary)
                 }
             }
-            Text(
-                text = trailingValue,
-                fontSize = 13.sp,
-                color = themeColors.textSecondary,
-                maxLines = 1
-            )
         }
 
         Icon(
@@ -2372,10 +2379,11 @@ private fun SettingsMenuRow(
 }
 
 @Composable
-private fun SettingsToggleItem(
+internal fun SettingsToggleItem(
     title: String,
     subtitle: String,
     checked: Boolean,
+    toggleOnRow: Boolean = true,
     onChange: (Boolean) -> Unit
 ) {
     val mat = LocalAppleMaterials.current
@@ -2383,6 +2391,7 @@ private fun SettingsToggleItem(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .then(if (toggleOnRow) Modifier.toggleable(checked, role = Role.Switch, onValueChange = onChange) else Modifier)
             .padding(16.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
@@ -2406,7 +2415,11 @@ private fun SettingsToggleItem(
                 color = s.textSecondary
             )
         }
-        AppleToggle(checked = checked, onChange = onChange)
+        AppleToggle(
+            checked = checked,
+            onChange = onChange,
+            modifier = if (toggleOnRow) Modifier.clearAndSetSemantics {} else Modifier
+        )
     }
 }
 

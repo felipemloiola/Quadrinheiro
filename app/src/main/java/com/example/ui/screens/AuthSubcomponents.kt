@@ -45,6 +45,7 @@ import com.example.model.AuthFeedbackBanner
 import com.example.model.AuthFormState
 import com.example.model.AuthMode
 import com.example.ui.components.LucideIcons
+import com.example.ui.components.IOSLoadingIndicator
 import com.example.ui.components.LiquidGlassPillButton
 import com.example.ui.components.contentMaterialSurface
 import com.example.ui.theme.LocalAppSettings
@@ -128,7 +129,9 @@ fun AuthCredentialsFieldsSection(
     onTogglePasswordVisible: () -> Unit,
     onToggleConfirmPasswordVisible: () -> Unit,
     onForgotPassword: () -> Unit,
-    onSubmit: () -> Unit
+    onSubmit: () -> Unit,
+    resetEnabled: Boolean,
+    resetLoading: Boolean
 ) {
     val motion by androidx.compose.runtime.rememberUpdatedState(com.example.ui.theme.LocalAppMotion.current)
     val theme = LocalIOS27Theme.current
@@ -218,8 +221,19 @@ fun AuthCredentialsFieldsSection(
             keyboardActions = KeyboardActions(onDone = { onSubmit() })
         )
         }
-        if (!registering) TextButton(onClick = onForgotPassword, modifier = Modifier.align(Alignment.End)) {
-            Text("Esqueci minha senha", color = LocalIOS27Theme.current.accent)
+        if (!registering) TextButton(
+            onClick = onForgotPassword,
+            enabled = resetEnabled,
+            modifier = Modifier.align(Alignment.End)
+        ) {
+            if (resetLoading) {
+                IOSLoadingIndicator(Modifier.size(16.dp), theme.accent)
+                Spacer(Modifier.width(8.dp))
+            }
+            Text(
+                if (resetLoading) "Enviando link…" else "Esqueci minha senha",
+                color = theme.accent.copy(alpha = if (resetEnabled || resetLoading) 1f else 0.48f)
+            )
         }
     }
 }
@@ -229,6 +243,8 @@ fun AuthCredentialsFieldsSection(
 fun AuthPrimaryActionsSection(
     authMode: AuthMode,
     isLoading: Boolean,
+    primaryLoading: Boolean,
+    googleLoading: Boolean,
     isLinkingFromGuest: Boolean,
     backdrop: Backdrop,
     onSubmitPrimary: () -> Unit,
@@ -238,17 +254,19 @@ fun AuthPrimaryActionsSection(
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         LiquidGlassPillButton(
             label = when {
-                isLoading -> "Aguarde…"
+                primaryLoading -> "Aguarde…"
                 authMode == AuthMode.LOGIN -> "Entrar na coleção"
                 else -> "Criar conta"
             },
             onClick = onSubmitPrimary, enabled = !isLoading,
             modifier = Modifier.fillMaxWidth().testTag("auth_primary_button"),
-            prominent = true
+            prominent = true,
+            busy = primaryLoading
         )
         Spacer(Modifier.height(6.dp))
         AuthAlternativeActions(
             enabled = !isLoading,
+            googleLoading = googleLoading,
             showGuest = !isLinkingFromGuest,
             onGoogle = onLoginWithGoogle,
             onGuest = onContinueAsGuest

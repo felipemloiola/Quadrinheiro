@@ -11,6 +11,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -31,8 +32,10 @@ import kotlinx.coroutines.launch
 @Composable
 internal fun CatalogBrowserDialog(universe:String,onClose:()->Unit,onComic:(ComicEntry)->Unit){
     val t=LocalIOS27Theme.current
+    val contentDensity = LocalDensity.current
     Dialog(onDismissRequest=onClose,properties=DialogProperties(usePlatformDefaultWidth=false,decorFitsSystemWindows=false)){
         FullScreenDialogWindow()
+        CompositionLocalProvider(LocalDensity provides contentDensity) {
         val state=rememberLazyGridState()
         val window=remember{CatalogWindow()}
         val engine=remember{MultiApiSearchEngine()}
@@ -57,10 +60,14 @@ internal fun CatalogBrowserDialog(universe:String,onClose:()->Unit,onComic:(Comi
             }
         }
         val backCollapsed by rememberScrollCollapsed(state)
+    val backFraction = rememberScrollEdgeFraction(state)
+    val navigationGlass = rememberNavigationGlass()
         val backProgress = rememberDialogBackProgress(onClose = onClose)
-        Box(Modifier.fillMaxSize().graphicsLayer { translationX = size.width * backProgress.value }
+        BoxWithConstraints(Modifier.fillMaxSize().graphicsLayer { translationX = size.width * backProgress.value }
             .background(t.bgPrimary).windowInsetsPadding(WindowInsets.systemBars).testTag("catalog_browser")){
-            LazyVerticalGrid(columns=GridCells.Fixed(3),state=state,modifier=Modifier.fillMaxSize(),
+            val minCellWidth = 96.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)
+            val columnCount = ((maxWidth - 28.dp) / (minCellWidth + 12.dp)).toInt().coerceIn(1, 3)
+            LazyVerticalGrid(columns=GridCells.Fixed(columnCount),state=state,modifier=Modifier.fillMaxSize().then(navigationGlass.content),
                 contentPadding=PaddingValues(start=20.dp,end=20.dp,top=68.dp,bottom=20.dp),
                 horizontalArrangement=Arrangement.spacedBy(12.dp),verticalArrangement=Arrangement.spacedBy(20.dp)){
                 item(span={GridItemSpan(maxLineSpan)}) {
@@ -71,10 +78,11 @@ internal fun CatalogBrowserDialog(universe:String,onClose:()->Unit,onComic:(Comi
                 }
                 items(entries,key={it.id}){comic->Column(Modifier.clickable{onComic(comic)},verticalArrangement=Arrangement.spacedBy(8.dp)){
                     BookCover(comic.coverUrl,comic.displayTitle,spine3d=false,modifier=Modifier.fillMaxWidth().aspectRatio(2f/3f))
-                    Text(comic.displayTitle,color=t.textPrimary,fontSize=12.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
+                    Text(comic.displayTitle,color=t.textPrimary,fontSize=12.sp,
+                        maxLines=if (columnCount == 3) 2 else Int.MAX_VALUE,overflow=TextOverflow.Ellipsis)
                     Text(comic.releaseYear.toString(),color=t.textSecondary,fontSize=11.sp)
                 }}
-                item(span={GridItemSpan(3)}){
+                item(span={GridItemSpan(maxLineSpan)}){
                     Box(Modifier.fillMaxWidth().padding(vertical=20.dp),contentAlignment=androidx.compose.ui.Alignment.Center){
                         if(busy)LoadingSpinner(Modifier.size(24.dp),color=t.accent,strokeWidth=2.dp)
                         else if(error||(!window.autoLoad&&window.hasMore))TextButton(onClick={load()}){Text(if(error)"Tentar novamente" else "Carregar mais",color=t.accent)}
@@ -83,7 +91,8 @@ internal fun CatalogBrowserDialog(universe:String,onClose:()->Unit,onComic:(Comi
                 }
             }
             SettingsBackButton(onClose, Modifier.align(Alignment.TopStart).padding(start=20.dp,top=12.dp),
-                collapsed=backCollapsed,label="Perfil")
+                backdrop = navigationGlass.backdrop, collapsed=backCollapsed,label="Perfil", collapseFraction = { backFraction.value })
+        }
         }
     }
 }

@@ -251,7 +251,7 @@ object LucideIcons {
 
     // SF Symbol: square.and.arrow.up (Ícone de Compartilhar do iOS)
     // Geometric bbox: x in [3.0, 21.0], y in [2.586, 21.0].
-    // Optically lifted (-1.5f) so the heavy bottom tray aligns cleanly with the visual center of 42.dp circular buttons.
+    // Keep a small optical lift for the heavier tray while centering the glyph bounds.
     val ShareIos: ImageVector by lazy {
         ImageVector.Builder(
             name = "ShareIos",
@@ -260,7 +260,7 @@ object LucideIcons {
             viewportWidth = 24f,
             viewportHeight = 24f
         ).addGroup(
-            translationY = -1.5f
+            translationY = -0.35f
         ).addPath(
             pathData = PathParser().parsePathString(
                 "M12 2.586L7.707 6.879a1 1 0 0 0 1.414 1.414L11 6.414V14a1 1 0 1 0 2 0V6.414l1.879 1.879a1 1 0 0 0 1.414-1.414L12 2.586zM6 9a3 3 0 0 0-3 3v6a3 3 0 0 0 3 3h12a3 3 0 0 0 3-3v-6a3 3 0 0 0-3-3h-2a1 1 0 1 0 0 2h2a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1v-6a1 1 0 0 1 1-1h2a1 1 0 1 0 0-2H6z"

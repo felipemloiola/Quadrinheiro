@@ -39,8 +39,10 @@ internal fun GuestProfilePanel(
     BackHandler(enabled = !com.example.ui.components.LocalPageBackManaged.current, onBack = onBack)
     val scroll = rememberScrollState()
     val backCollapsed by rememberScrollCollapsed(scroll)
+    val backFraction = rememberScrollEdgeFraction(scroll)
+    val navigationGlass = rememberNavigationGlass()
     Box(Modifier.fillMaxSize().statusBarsPadding()) {
-        Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(start = 20.dp, end = 20.dp, top = 68.dp, bottom = 24.dp)) {
+        Column(Modifier.fillMaxSize().then(navigationGlass.content).verticalScroll(scroll).padding(start = 20.dp, end = 20.dp, top = 68.dp, bottom = 24.dp)) {
         Column(
             modifier = Modifier.fillMaxWidth().contentMaterialSurface(ContinuousRoundedRectangle(26.dp)).padding(24.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -59,6 +61,6 @@ internal fun GuestProfilePanel(
         }
         }
         SettingsBackButton(onBack, Modifier.align(Alignment.TopStart).padding(start = 20.dp, top = 12.dp),
-            collapsed = backCollapsed, label = "Ajustes")
+            backdrop = navigationGlass.backdrop, collapsed = backCollapsed, label = "Ajustes", collapseFraction = { backFraction.value })
     }
 }

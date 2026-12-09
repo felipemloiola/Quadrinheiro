@@ -13,6 +13,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -24,15 +25,19 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -87,7 +92,13 @@ import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
@@ -233,7 +244,7 @@ fun HomeReadingNowTab(
     ) {
         LazyColumn(
             state = listState,
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier.fillMaxSize().testTag("home_reading_list"),
             contentPadding = PaddingValues(
                 start = 16.dp,
                 end = 16.dp,
@@ -597,27 +608,7 @@ fun HomeReadingNowTab(
 
             // Seção: Recentes na Biblioteca
             item(key = "home-recent-header", contentType = "section_header") {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 4.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    com.example.ui.components.HomeSkeletonText(
-                        text = "Recentes na Biblioteca",
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = s.textSecondary
-                    )
-                    com.example.ui.components.HomeSkeletonText(
-                        text = "Ver todos (${comics.size})",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = s.accentColor,
-                        modifier = Modifier.clickable { onGoToShelf() }
-                    )
-                }
+                HomeRecentHeader(comics.size, s.textSecondary, s.accentColor, onGoToShelf)
             }
 
             items(
@@ -644,6 +635,42 @@ fun HomeReadingNowTab(
             }
         }
     }
+    }
+}
+
+@Composable
+internal fun HomeRecentHeader(count: Int, titleColor: Color, actionColor: Color, onGoToShelf: () -> Unit) {
+    val title = "Recentes na Biblioteca"
+    val action = "Ver todos ($count)"
+    val measurer = rememberTextMeasurer()
+    val style = androidx.compose.material3.LocalTextStyle.current.copy(fontWeight = FontWeight.SemiBold)
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 4.dp).testTag("home_recent_header")) {
+        val minimumWidth = with(density) {
+            val titleWidth = measurer.measure(title, style.copy(fontSize = 13.sp), softWrap = false).size.width.toDp()
+            val actionWidth = measurer.measure(action, style.copy(fontSize = 12.sp), softWrap = false).size.width.toDp()
+            titleWidth + maxOf(actionWidth, 48.dp) + 12.dp
+        }
+        val headingText: @Composable () -> Unit = {
+            com.example.ui.components.HomeSkeletonText(title, Modifier.semantics { heading() }, titleColor,
+                fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+        }
+        val shelfAction: @Composable (Modifier) -> Unit = { actionModifier ->
+            com.example.ui.components.HomeSkeletonText(action,
+                Modifier.clickable(role = Role.Button, onClickLabel = "Abrir Estante", onClick = onGoToShelf).then(actionModifier),
+                actionColor, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+        }
+        if (minimumWidth <= maxWidth) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                headingText()
+                shelfAction(Modifier)
+            }
+        } else {
+            Column {
+                headingText()
+                shelfAction(Modifier.heightIn(min = 48.dp).wrapContentHeight())
+            }
+        }
     }
 }
 
@@ -788,6 +815,50 @@ private fun ComicGridCard(
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
+internal fun ShelfLayoutPicker(layout: String, onLayoutChange: (String) -> Unit) {
+    val s = LocalAppleMaterials.current.scheme
+    val capsule = RoundedCornerShape(999.dp)
+    FlowRow(
+        Modifier.fillMaxWidth().selectableGroup(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        listOf(
+            Triple("grid", "Grade", Icons.Default.GridView),
+            Triple("list", "Lista", Icons.AutoMirrored.Filled.FormatListBulleted),
+            Triple("sequences", "Sequências", LucideIcons.Layers)
+        ).forEach { (value, label, icon) ->
+            val selected = layout == value
+            Box(
+                Modifier.widthIn(min = 48.dp).heightIn(min = 48.dp)
+                    .selectable(selected, role = Role.RadioButton, onClick = { onLayoutChange(value) }),
+                contentAlignment = Alignment.Center
+            ) {
+                val surface = if (selected) {
+                    Modifier.clip(capsule).background(s.accentColor.copy(alpha = 0.16f))
+                        .border(1.dp, s.accentColor.copy(alpha = 0.45f), capsule)
+                } else {
+                    Modifier.contentMaterialSurface(capsule, elevation = 2.dp)
+                }
+                Row(
+                    surface.padding(horizontal = 12.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(icon, null, Modifier.size(13.dp), tint = if (selected) s.accentColor else s.textSecondary)
+                    Text(
+                        label, fontSize = 11.5.sp,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                        color = if (selected) s.accentColor else s.textPrimary, maxLines = 1, softWrap = false
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
 fun ShelfLibraryTab(
     comics: List<ComicEntry>,
     profile: ReaderProfile = ReaderProfile(),
@@ -817,78 +888,91 @@ fun ShelfLibraryTab(
     onShareComicReview: (ComicEntry) -> Unit = {},
     onShareGoalSummary: (String) -> Unit = {},
     onBackToProfile: () -> Unit = {},
-    curationViewModel: com.example.viewmodel.QuadrinheiroViewModel = androidx.lifecycle.viewmodel.compose.viewModel()
+    curationViewModel: com.example.viewmodel.QuadrinheiroViewModel = androidx.lifecycle.viewmodel.compose.viewModel(),
+    backLabel: String = "Perfil"
 ) {
     val headerMaterials = LocalAppleMaterials.current
     val backCollapsed by rememberScrollCollapsed(listState)
-    Column(Modifier.fillMaxSize()) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+    val backFraction = rememberScrollEdgeFraction(listState)
+    val navigationGlass = rememberNavigationGlass()
+    val libraryHeader: @Composable () -> Unit = {
+        Column(Modifier.fillMaxWidth().padding(top = 64.dp, bottom = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
             val s = headerMaterials.scheme
-            SettingsBackButton(onBackToProfile, collapsed = backCollapsed, label = "Perfil")
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 14.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        text = when (shelfSection) {
-                            "shelf" -> "Acervo catalogado"
-                            "lists" -> "Suas coleções"
-                            else -> "Registro cronológico"
-                        },
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = s.textSecondary
-                    )
-                    Text(
-                        text = "Biblioteca",
-                        fontSize = 28.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = s.textPrimary,
-                        letterSpacing = (-0.5).sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-
-                if (shelfSection == "shelf") {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        AppleMenuPicker(
-                            modifier = Modifier.widthIn(max = 144.dp),
-                            value = shelfSort,
-                            onChange = onChangeShelfSort,
-                            options = listOf(
-                                SegmentOption("RECENT", "Mais Recentes", Icons.Default.Schedule),
-                                SegmentOption("RATING", "Melhor Avaliação", Icons.Default.Star),
-                                SegmentOption("TITLE", "Título (A–Z)", Icons.AutoMirrored.Filled.MenuBook),
-                                SegmentOption("YEAR", "Ano de Lançamento", Icons.Default.CalendarMonth)
-                            )
+            BoxWithConstraints(Modifier.fillMaxWidth().padding(bottom = 14.dp)) {
+                val titleWidth = 144.dp * androidx.compose.ui.platform.LocalDensity.current.fontScale
+                val inlineControls = shelfSection == "shelf" && maxWidth >= 212.dp + titleWidth
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    maxItemsInEachRow = if (inlineControls) 2 else 1
+                ) {
+                    Column(if (inlineControls) Modifier.weight(1f) else Modifier.fillMaxWidth()) {
+                        Text(
+                            text = when (shelfSection) {
+                                "shelf" -> "Acervo catalogado"
+                                "lists" -> "Suas coleções"
+                                else -> "Registro cronológico"
+                            },
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = s.textSecondary
                         )
+                        Text(
+                            text = "Biblioteca",
+                            fontSize = 28.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = s.textPrimary,
+                            letterSpacing = (-0.5).sp,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
 
-                        Box(
-                            modifier = Modifier
-                                .size(36.dp)
-                                .liquidGlassNavSurface(CircleShape, elevation = 6.dp)
-                                .clickable { onToggleShelfLayout() },
-                            contentAlignment = Alignment.Center
+                    if (shelfSection == "shelf") {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Icon(
-                                imageVector = when (shelfLayout) {
-                                    "grid" -> Icons.AutoMirrored.Filled.FormatListBulleted
-                                    "list" -> LucideIcons.Layers
-                                    else -> Icons.Default.GridView
-                                },
-                                contentDescription = "Alternar Grade, Lista ou Sequências",
-                                tint = s.textPrimary,
-                                modifier = Modifier.size(16.dp)
+                            AppleMenuPicker(
+                                modifier = Modifier.widthIn(max = 144.dp),
+                                value = shelfSort,
+                                onChange = onChangeShelfSort,
+                                options = listOf(
+                                    SegmentOption("RECENT", "Mais Recentes", Icons.Default.Schedule),
+                                    SegmentOption("RATING", "Melhor Avaliação", Icons.Default.Star),
+                                    SegmentOption("TITLE", "Título (A–Z)", Icons.AutoMirrored.Filled.MenuBook),
+                                    SegmentOption("YEAR", "Ano de Lançamento", Icons.Default.CalendarMonth)
+                                )
                             )
+
+                            val (modeLabel, nextModeLabel) = when (shelfLayout) {
+                                "grid" -> "Grade" to "Lista"
+                                "list" -> "Lista" to "Sequências"
+                                else -> "Sequências" to "Grade"
+                            }
+                            Box(
+                                modifier = Modifier.size(48.dp)
+                                    .semantics {
+                                        contentDescription = "Apresentação da estante"
+                                        stateDescription = modeLabel
+                                    }
+                                    .clickable(role = Role.Button, onClickLabel = "Mostrar $nextModeLabel", onClick = onToggleShelfLayout),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Box(Modifier.size(36.dp).liquidGlassNavSurface(CircleShape, elevation = 6.dp),
+                                    contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = when (shelfLayout) {
+                                            "grid" -> Icons.AutoMirrored.Filled.FormatListBulleted
+                                            "list" -> LucideIcons.Layers
+                                            else -> Icons.Default.GridView
+                                        },
+                                        contentDescription = null,
+                                        tint = s.textPrimary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -905,6 +989,9 @@ fun ShelfLibraryTab(
                 )
             )
         }
+    }
+    Box(Modifier.fillMaxSize()) {
+    Column(Modifier.fillMaxSize().then(navigationGlass.content)) {
     if (shelfSection == "lists") {
         val accountContext=LocalContext.current
         com.example.ui.components.PersonalListsScreen(
@@ -912,7 +999,7 @@ fun ShelfLibraryTab(
             onConnectAccount = { curationViewModel.loginWithGoogle(accountContext) },
             searchCatalog = curationViewModel::searchCatalogForList,
             showLibraryHeader = false, profile = profile, onShareComic = onShareComicReview,
-            listState = listState
+            listState = listState, libraryHeader = libraryHeader
         )
         return@Column
     }
@@ -1017,6 +1104,7 @@ fun ShelfLibraryTab(
             ),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
+            item(key = "library-header", contentType = "header") { libraryHeader() }
             if (shelfSection == "shelf") {
                 // Segmented Picker + Filter TextField + Genre Pills
                 item(key = "shelf-filter-controls", contentType = "shelf_filters") {
@@ -1072,52 +1160,7 @@ fun ShelfLibraryTab(
                     }
                 }
 
-                // Seletor rápido de visualização: Grade / Lista / Sequências (#1, #2, #3...)
-                Row(
-                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    listOf(
-                        Triple("grid", "Grade", Icons.Default.GridView),
-                        Triple("list", "Lista", Icons.AutoMirrored.Filled.FormatListBulleted),
-                        Triple("sequences", "Sequências", LucideIcons.Layers)
-                    ).forEach { (layoutKey, label, icon) ->
-                        val active = shelfLayout == layoutKey
-                        Row(
-                            modifier = Modifier
-                                .then(
-                                    if (active) {
-                                        Modifier
-                                            .clip(RoundedCornerShape(999.dp))
-                                            .background(s.accentColor.copy(alpha = 0.16f))
-                                            .border(1.dp, s.accentColor.copy(alpha = 0.45f), RoundedCornerShape(999.dp))
-                                    } else {
-                                        Modifier.contentMaterialSurface(RoundedCornerShape(999.dp), elevation = 2.dp)
-                                    }
-                                )
-                                .clickable { onChangeShelfLayout(layoutKey) }
-                                .padding(horizontal = 12.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Icon(
-                                imageVector = icon,
-                                contentDescription = null,
-                                tint = if (active) s.accentColor else s.textSecondary,
-                                modifier = Modifier.size(13.dp)
-                            )
-                            Text(
-                                text = label,
-                                fontSize = 11.5.sp,
-                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                                color = if (active) s.accentColor else s.textPrimary,
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                        }
-                    }
-                }
+                ShelfLayoutPicker(shelfLayout, onChangeShelfLayout)
             }
         }
 
@@ -1549,6 +1592,13 @@ fun ShelfLibraryTab(
         }
     }
     }
+    }
+        SettingsBackButton(
+            onBackToProfile,
+            modifier = Modifier.align(Alignment.TopStart).padding(start = 16.dp, top = 12.dp),
+            collapsed = backCollapsed, collapseFraction = { backFraction.value },
+            backdrop = navigationGlass.backdrop, label = backLabel
+        )
     }
 }
 

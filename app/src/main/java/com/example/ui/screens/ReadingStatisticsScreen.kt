@@ -15,6 +15,9 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -46,6 +49,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -65,6 +69,14 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -88,6 +100,7 @@ import com.example.ui.theme.AppTheme
 import com.example.ui.theme.LocalAppleMaterials
 import com.example.ui.theme.LocalIOS27Theme
 import com.example.ui.theme.LocalIsDarkTheme
+import androidx.compose.ui.graphics.graphicsLayer
 import com.example.ui.theme.SpaceGroteskTabularFamily
 import androidx.compose.ui.graphics.lerp
 import java.util.Calendar
@@ -524,6 +537,7 @@ private fun normalizePublisherCategory(comic: ComicEntry): String {
  * Exibe resumo imediato (ex.: "364 páginas lidas este mês • 4 obras"), permite expandir métricas rápidas
  * e, ao tocar para abrir estatísticas detalhadas, navega para o Painel Completo de Estatísticas.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DiaryExpandableLiquidGlassSummary(
     comics: List<ComicEntry>,
@@ -668,31 +682,36 @@ fun DiaryExpandableLiquidGlassSummary(
             ) {
                 HorizontalDivider(color = mat.dividerColor, thickness = 0.5.dp)
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    MiniGlassMetricPill(
-                        label = "META ANUAL",
-                        value = "${stats.readComicsCount}/${stats.yearlyGoal}",
-                        sub = "Obras em 2026",
-                        accent = fitnessPalette.moveRingColor,
-                        modifier = Modifier.weight(1f)
-                    )
-                    MiniGlassMetricPill(
-                        label = "RITMO DIÁRIO",
-                        value = "${stats.dailyPagesPace}/${stats.dailyPagesGoal}",
-                        sub = "Páginas/dia",
-                        accent = fitnessPalette.exerciseRingColor,
-                        modifier = Modifier.weight(1f)
-                    )
-                    MiniGlassMetricPill(
-                        label = "CONSTÂNCIA",
-                        value = "${stats.activeMonthsCount}/12",
-                        sub = "Meses ativos",
-                        accent = fitnessPalette.standRingColor,
-                        modifier = Modifier.weight(1f)
-                    )
+                BoxWithConstraints(Modifier.fillMaxWidth()) {
+                    val scale = LocalDensity.current.fontScale
+                    val columns = (maxWidth / (90.dp * scale)).toInt().coerceIn(1, 3)
+                    FlowRow(
+                        maxItemsInEachRow = columns,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        MiniGlassMetricPill(
+                            label = "META ANUAL",
+                            value = "${stats.readComicsCount}/${stats.yearlyGoal}",
+                            sub = "Obras em 2026",
+                            accent = fitnessPalette.moveRingColor,
+                            modifier = Modifier.weight(1f)
+                        )
+                        MiniGlassMetricPill(
+                            label = "RITMO DIÁRIO",
+                            value = "${stats.dailyPagesPace}/${stats.dailyPagesGoal}",
+                            sub = "Páginas/dia",
+                            accent = fitnessPalette.exerciseRingColor,
+                            modifier = Modifier.weight(1f)
+                        )
+                        MiniGlassMetricPill(
+                            label = "CONSTÂNCIA",
+                            value = "${stats.activeMonthsCount}/12",
+                            sub = "Meses ativos",
+                            accent = fitnessPalette.standRingColor,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
                 }
 
                 Row(
@@ -748,25 +767,19 @@ private fun MiniGlassMetricPill(
             text = label,
             fontSize = 9.sp,
             fontWeight = FontWeight.Bold,
-            color = accent,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
+            color = accent
         )
         Text(
             text = value,
             fontSize = 13.5.sp,
             fontFamily = SpaceGroteskTabularFamily,
             fontWeight = FontWeight.Bold,
-            color = s.textPrimary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
+            color = s.textPrimary
         )
         Text(
             text = sub,
             fontSize = 9.5.sp,
-            color = s.textSecondary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
+            color = s.textSecondary
         )
     }
 }
@@ -829,6 +842,7 @@ private fun AppleRingPlusMinusButton(
  * - 5. Autores e Artistas Mais Lidos (Ranking com contraste garantido em todos os temas)
  */
 @Composable
+@OptIn(ExperimentalLayoutApi::class)
 fun ReadingStatisticsScreen(
     comics: List<ComicEntry>,
     profile: ReaderProfile,
@@ -878,12 +892,15 @@ fun ReadingStatisticsScreen(
         label = "statsChartProgress"
     )
 
-    val backCollapsed by rememberScrollCollapsed(listState)
+    val backCollapseFraction = rememberScrollEdgeFraction(listState, 24.dp)
+    val backCollapsed by remember(backCollapseFraction) { derivedStateOf { backCollapseFraction.value >= .5f } }
+    val navigationGlass = rememberNavigationGlass()
     Box(Modifier.fillMaxSize()) {
     LazyColumn(
         state = listState,
         modifier = Modifier
             .fillMaxSize()
+            .then(navigationGlass.content)
             .testTag("reading_statistics_screen"),
         contentPadding = PaddingValues(
             start = 16.dp,
@@ -968,9 +985,11 @@ fun ReadingStatisticsScreen(
                 }
 
                 // Tira superior de 12 Mini Activity Rings (Jan..Dez) inspirada na barra superior do Apple Fitness
+                val monthBadgeSize = maxOf(20.dp, with(LocalDensity.current) { 12.sp.toDp() })
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .selectableGroup()
                         .contentMaterialSurface(RoundedCornerShape(22.dp))
                         .padding(horizontal = 10.dp, vertical = 10.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -989,14 +1008,15 @@ fun ReadingStatisticsScreen(
                             modifier = Modifier
                                 .weight(1f)
                                 .clip(RoundedCornerShape(12.dp))
-                                .clickable { selectedMonthIndex = index }
+                                .selectable(isSelected, role = Role.RadioButton, onClick = { selectedMonthIndex = index })
+                                .semantics { contentDescription = bucket.fullName }
                                 .padding(vertical = 2.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(20.dp)
+                                    .size(monthBadgeSize)
                                     .clip(CircleShape)
                                     .background(
                                         if (isSelected) fitnessPalette.activeChipBg
@@ -1007,8 +1027,11 @@ fun ReadingStatisticsScreen(
                                 Text(
                                     text = bucket.singleLetter,
                                     fontSize = 10.sp,
+                                    lineHeight = 12.sp,
+                                    maxLines = 1,
                                     fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.SemiBold,
-                                    color = if (isSelected) fitnessPalette.activeChipText else s.textSecondary
+                                    color = if (isSelected) fitnessPalette.activeChipText else s.textSecondary,
+                                    modifier = Modifier.clearAndSetSemantics {}
                                 )
                             }
 
@@ -1081,11 +1104,10 @@ fun ReadingStatisticsScreen(
                         )
                         Text(
                             text = "Círculos de Atividade",
+                            modifier = Modifier.semantics { heading() },
                             fontSize = 18.5.sp,
                             fontWeight = FontWeight.Bold,
-                            color = s.textPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            color = s.textPrimary
                         )
                     }
 
@@ -1120,28 +1142,21 @@ fun ReadingStatisticsScreen(
                     }
                 }
 
-                // Layout principal inspirado no Apple Fitness: Anéis grandes à esquerda + Métricas coloridas empilhadas à direita
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(20.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    AppleActivityRingsGauge(
-                        outerProgress = outerRatio * chartAnimProgress,
-                        innerProgress = innerRatio * chartAnimProgress,
-                        thirdProgress = thirdRatio * chartAnimProgress,
-                        centerLabel = "",
-                        sizeDp = 138.dp,
-                        outerColor = moveColor,
-                        innerColor = exerciseColor,
-                        thirdColor = standColor,
-                        showCenterLabel = false
-                    )
-
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
+                BoxWithConstraints(Modifier.fillMaxWidth()) {
+                    val rings: @Composable () -> Unit = {
+                        AppleActivityRingsGauge(
+                            outerProgress = outerRatio * chartAnimProgress,
+                            innerProgress = innerRatio * chartAnimProgress,
+                            thirdProgress = thirdRatio * chartAnimProgress,
+                            centerLabel = "",
+                            sizeDp = 138.dp,
+                            outerColor = moveColor,
+                            innerColor = exerciseColor,
+                            thirdColor = standColor,
+                            showCenterLabel = false
+                        )
+                    }
+                    val metrics: @Composable () -> Unit = {
                         // Anel 1 (Externo): Meta Anual de Quadrinhos (Movimento →)
                         AppleFitnessRingMetricBlock(
                             label = "Meta Anual ($outerPct%)",
@@ -1168,6 +1183,27 @@ fun ReadingStatisticsScreen(
                             unit = "MESES",
                             color = standColor
                         )
+                    }
+                    if (maxWidth < 255.dp * LocalDensity.current.fontScale) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(16.dp)
+                        ) {
+                            rings()
+                            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                metrics()
+                            }
+                        }
+                    } else {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(20.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            rings()
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                metrics()
+                            }
+                        }
                     }
                 }
 
@@ -1519,13 +1555,12 @@ fun ReadingStatisticsScreen(
                         }
                     }
 
-                    // Rodapé "TOTAL" colorido estilo Apple Fitness ("TOTAL 1,296 CAL")
-                    Row(
+                    FlowRow(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(top = 4.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Text(
                             text = if (monthlyChartMode == "PAGES") {
@@ -1930,7 +1965,9 @@ fun ReadingStatisticsScreen(
             Modifier.align(Alignment.TopStart).padding(start = 16.dp, top = 12.dp),
             collapsed = backCollapsed,
             label = "Resumo",
-            testTag = "stats_back_button"
+            backdrop = navigationGlass.backdrop,
+            testTag = "stats_back_button",
+            collapseFraction = { backCollapseFraction.value }
         )
     }
 }
@@ -1952,9 +1989,7 @@ private fun AppleFitnessRingMetricBlock(
             text = label,
             fontSize = 12.5.sp,
             fontWeight = FontWeight.SemiBold,
-            color = s.textPrimary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
+            color = s.textPrimary
         )
         Text(
             text = buildAnnotatedString {
@@ -1977,9 +2012,7 @@ private fun AppleFitnessRingMetricBlock(
                     append(" $unit")
                 }
             },
-            fontFamily = SpaceGroteskTabularFamily,
-            maxLines = 1,
-            softWrap = false
+            fontFamily = SpaceGroteskTabularFamily
         )
     }
 }

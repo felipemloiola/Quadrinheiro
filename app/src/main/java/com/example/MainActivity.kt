@@ -79,6 +79,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -137,8 +138,9 @@ import com.example.ui.components.LocalLiquidGlassBackdropOrigin
 import com.example.ui.components.LocalLiquidGlassScrollState
 import com.example.ui.components.LucideIcons
 import com.example.ui.components.ManualEntrySheetModal
-import com.example.ui.components.ProgressiveBlurBackdrop
 import com.example.ui.components.SculpturalWaveBackdrop
+import com.example.ui.components.adaptiveGlassHighlight
+import com.example.ui.components.appleGlassColorControls
 import com.example.ui.components.drawOpticalGlassMeniscus
 import com.example.ui.components.inputWellSurface
 import com.example.ui.components.interactiveGlassBottomBarSurface
@@ -172,7 +174,6 @@ import com.kyant.backdrop.backdrops.rememberCombinedBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import com.kyant.backdrop.drawBackdrop
 import com.kyant.backdrop.effects.blur
-import com.kyant.backdrop.effects.vibrancy
 import com.kyant.backdrop.effects.lens
 import com.kyant.backdrop.catalog.components.LiquidButton
 import com.kyant.backdrop.catalog.components.LiquidBottomTabs
@@ -210,6 +211,7 @@ import kotlin.math.roundToInt
 
 class MainActivity : ComponentActivity() {
     private var pendingWidgetIntentState by mutableStateOf<Pair<String, String?>?>(null)
+    private var renderSession = 0L
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -234,11 +236,6 @@ class MainActivity : ComponentActivity() {
         // complete its first frame immediately without blocking RenderThread on 30+ cold AGSL shader
         // compilations, then turn on full offscreen Liquid Glass effects on the very next frame.
         com.kyant.backdrop.BackdropFirstFrameGate.firstFrameReady = false
-        window.decorView.post {
-            android.view.Choreographer.getInstance().postFrameCallback {
-                com.kyant.backdrop.BackdropFirstFrameGate.firstFrameReady = true
-            }
-        }
 
         // Thermal & display optimization: Let Android adaptively scale refresh rate (LTPO VRR)
         // rather than forcing a 120Hz mode lock that overheats the battery and GPU.
@@ -274,6 +271,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onPause() {
+        renderSession++
         super.onPause()
         com.kyant.backdrop.BackdropFirstFrameGate.firstFrameReady = false
     }
@@ -282,7 +280,16 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         com.example.reading.ReadingLiveActivity.refreshAsync(applicationContext)
         LauncherAppearance.foreground = true
-        com.kyant.backdrop.BackdropFirstFrameGate.firstFrameReady = true
+        val currentSession = ++renderSession
+        val decor = window.decorView
+        androidx.core.view.OneShotPreDrawListener.add(decor) {
+            decor.postOnAnimation {
+                if (renderSession == currentSession && decor.isAttachedToWindow) {
+                    com.kyant.backdrop.BackdropFirstFrameGate.firstFrameReady = true
+                }
+            }
+        }
+        decor.postInvalidateOnAnimation()
     }
 
     override fun onUserLeaveHint() {
@@ -332,6 +339,13 @@ fun QuadrinheiroApp(
     val showAuthModalFromSettings = authScreenUiState.showLinkModalFromSettings
 
     val activeTab by viewModel.activeTab.collectAsStateWithLifecycle()
+    var shelfOpenedFromRecent by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(activeTab) {
+        if (activeTab != "shelf") shelfOpenedFromRecent = false
+    }
+    fun returnFromShelf() {
+        viewModel.switchMainTab(if (shelfOpenedFromRecent) "home" else "profile")
+    }
     val lastCapsuleIndex by viewModel.lastCapsuleIndex.collectAsStateWithLifecycle()
     val isSidebarOpen by viewModel.isSidebarOpen.collectAsStateWithLifecycle()
     val settingsSubPage by viewModel.settingsSubPage.collectAsStateWithLifecycle()
@@ -494,7 +508,8 @@ fun QuadrinheiroApp(
             isSidebarOpen -> viewModel.setSidebarOpen(false)
             isStatisticsOpen -> viewModel.closeReadingStatistics()
             activeTab == "shelf" && shelfSection != "shelf" -> viewModel.setShelfSection("shelf")
-            activeTab == "shelf" || activeTab == "settings" -> viewModel.switchMainTab("profile")
+            activeTab == "shelf" -> returnFromShelf()
+            activeTab == "settings" -> viewModel.switchMainTab("profile")
             else -> viewModel.switchMainTab("home")
         }
     }
@@ -722,7 +737,8 @@ fun QuadrinheiroApp(
                                     when {
                                         isStatisticsOpen -> viewModel.closeReadingStatistics()
                                         activeTab == "settings" && settingsSubPage != null -> viewModel.goBackSettings()
-                                        activeTab == "shelf" || activeTab == "settings" -> viewModel.switchMainTab("profile")
+                                        activeTab == "shelf" -> returnFromShelf()
+                                        activeTab == "settings" -> viewModel.switchMainTab("profile")
                                         else -> Unit
                                     }
                                 }
@@ -789,7 +805,10 @@ fun QuadrinheiroApp(
                                             viewModel.switchMainTab("profile")
                                         },
                                         onGoToSearch = { viewModel.switchMainTab("search") },
-                                        onGoToShelf = { viewModel.switchMainTab("shelf") },
+                                        onGoToShelf = {
+                                            shelfOpenedFromRecent = true
+                                            viewModel.switchMainTab("shelf")
+                                        },
                                         onSelectComic = { viewModel.selectComicForSheet(it) },
                                         onQuickUpdateReadingPage = viewModel::quickUpdateReadingPage,
                                         onToggleBottomAccessory = { enabled ->
@@ -803,7 +822,8 @@ fun QuadrinheiroApp(
                                     )
 
                                     "shelf" -> ShelfLibraryTab(
-                                        onBackToProfile = { viewModel.switchMainTab("profile") },
+                                        onBackToProfile = ::returnFromShelf,
+                                        backLabel = if (shelfOpenedFromRecent) "Início" else "Perfil",
                                         comics = comics,
                                         profile = profile,
                                         appSettings = appSettings,
@@ -888,17 +908,22 @@ fun QuadrinheiroApp(
                                         }
                                     )
 
-                                    "profile" -> com.example.ui.screens.ReaderProfileScreen(
-                                        comics, profile, appSettings, routeListState,
-                                        onSettings = { viewModel.switchMainTab("settings") },
-                                        onLibrary = { viewModel.switchMainTab("shelf") },
-                                        onEditProfile = { viewModel.switchMainTab("settings"); viewModel.openSettingsCategory("profile") },
-                                        onUpdateShowcase = { ids, characters, details -> viewModel.updateSettings { it.copy(profileFavoriteComicIds = ids, profileFavoriteCharacters = characters, profileShowcaseDetails = details) } },
-                                        onHandleChange = viewModel::onHandleInputChanged, handleFeedback = usernameVerificationState.message,
-                                        onCommitProfile = { next, banner -> viewModel.updateProfile { next }; viewModel.updateSettings { it.copy(profileBannerUrl = banner) } },
-                                        onComic = { viewModel.openInfoSynopsisModal(it) },
-                                        onStatistics = { viewModel.openReadingStatistics() }
-                                    )
+                                    "profile" -> {
+                                        val profileOwner by viewModel.currentUserProfile.collectAsStateWithLifecycle()
+                                        androidx.compose.runtime.key(profileOwner?.uid) {
+                                            com.example.ui.screens.ReaderProfileScreen(
+                                                comics, profile, appSettings, routeListState,
+                                                onSettings = { viewModel.switchMainTab("settings") },
+                                                onLibrary = { viewModel.switchMainTab("shelf") },
+                                                onEditProfile = { viewModel.switchMainTab("settings"); viewModel.openSettingsCategory("profile") },
+                                                onUpdateShowcase = { ids, characters, details -> viewModel.updateSettings { it.copy(profileFavoriteComicIds = ids, profileFavoriteCharacters = characters, profileShowcaseDetails = details) } },
+                                                onHandleChange = viewModel::onHandleInputChanged, handleFeedback = usernameVerificationState.message,
+                                                onCommitProfile = { next, banner -> viewModel.updateProfile { next }; viewModel.updateSettings { it.copy(profileBannerUrl = banner) } },
+                                                onComic = { viewModel.openInfoSynopsisModal(it) },
+                                                onStatistics = { viewModel.openReadingStatistics() }
+                                            )
+                                        }
+                                    }
                                     "explore" -> com.example.ui.screens.ExploreScreen(comics, routeListState,
                                         profile = profile, onLogin = { viewModel.openAuthModalForLinking() },
                                         onComic = { viewModel.openInfoSynopsisModal(it) },
@@ -1082,34 +1107,33 @@ fun QuadrinheiroApp(
                 }
 
                 // Adaptive Sidebar Drawer (NavigationSplitView / sidebarAdaptable)
-                if (isSidebarOpen) {
-                    AdaptiveSidebarDrawer(
-                        profile = profile,
-                        activeTab = if (activeTab == "shelf" && shelfSection == "diary") "diary" else activeTab,
-                        readingNowCount = readingNowList.size,
-                        totalComicsCount = comics.size,
-                        readComicsCount = readComicsList.size,
-                        totalPagesRead = totalPagesRead,
-                        shelfGenre = shelfGenre,
-                        glassLevel = appSettings.glassLevel,
-                        onSelectTab = { nextTab ->
-                            viewModel.scrollMemory[currentRouteKey] =
-                                activeListState.firstVisibleItemIndex to activeListState.firstVisibleItemScrollOffset
-                            if (nextTab == "shelf") {
-                                viewModel.setShelfSection("shelf")
-                            }
-                            viewModel.switchMainTab(nextTab)
-                        },
-                        onSelectShelfGenre = viewModel::setShelfGenre,
-                        onOpenLiquidGlassSettings = {
-                            viewModel.scrollMemory[currentRouteKey] =
-                                activeListState.firstVisibleItemIndex to activeListState.firstVisibleItemScrollOffset
-                            viewModel.switchMainTab("settings")
-                            viewModel.openSettingsCategory("liquidGlass")
-                        },
-                        onDismiss = { viewModel.setSidebarOpen(false) }
-                    )
-                }
+                AdaptiveSidebarDrawer(
+                    profile = profile,
+                    activeTab = if (activeTab == "shelf" && shelfSection == "diary") "diary" else activeTab,
+                    readingNowCount = readingNowList.size,
+                    totalComicsCount = comics.size,
+                    readComicsCount = readComicsList.size,
+                    totalPagesRead = totalPagesRead,
+                    shelfGenre = shelfGenre,
+                    glassLevel = appSettings.glassLevel,
+                    onSelectTab = { nextTab ->
+                        viewModel.scrollMemory[currentRouteKey] =
+                            activeListState.firstVisibleItemIndex to activeListState.firstVisibleItemScrollOffset
+                        if (nextTab == "shelf") {
+                            viewModel.setShelfSection("shelf")
+                        }
+                        viewModel.switchMainTab(nextTab)
+                    },
+                    onSelectShelfGenre = viewModel::setShelfGenre,
+                    onOpenLiquidGlassSettings = {
+                        viewModel.scrollMemory[currentRouteKey] =
+                            activeListState.firstVisibleItemIndex to activeListState.firstVisibleItemScrollOffset
+                        viewModel.switchMainTab("settings")
+                        viewModel.openSettingsCategory("liquidGlass")
+                    },
+                    onDismiss = { viewModel.setSidebarOpen(false) },
+                    visible = isSidebarOpen
+                )
 
                 // Modal de Informações e Sinopse (ao clicar em qualquer HQ na aba Buscar)
                 infoModalComic?.let { currentInfoComic ->
@@ -1370,12 +1394,17 @@ private fun IOS27BottomTabViewContainer(
                             backdrop = mainBackdrop,
                             shape = { ContinuousCapsule },
                             highlight = {
-                                Highlight.Default.copy(alpha = baseHighlightAlpha)
+                                adaptiveGlassHighlight(
+                                    isLight = isLightTheme,
+                                    alpha = baseHighlightAlpha
+                                )
                             },
                             effects = {
-                                if (!settings.reduceTransparency) {
-                                    vibrancy()
-                                }
+                                appleGlassColorControls(
+                                    isLight = isLightTheme,
+                                    isFrosted = settings.glassVariant == "frosted",
+                                    reduceTransparency = settings.reduceTransparency
+                                )
                                 blur(effectiveGlassBlur.toPx())
                                 if (effectiveGlassRefraction > 0f) {
                                     lens(
@@ -1722,7 +1751,8 @@ private fun IOS27BottomTabViewContainer(
                         shape = { ContinuousCapsule },
                         highlight = {
                             val p = searchGlassProgressAnim.value
-                            Highlight.Default.copy(
+                            adaptiveGlassHighlight(
+                                isLight = isLightTheme,
                                 alpha = lerp(baseHighlightAlpha, 0.90f, p)
                             )
                         },
@@ -1750,9 +1780,11 @@ private fun IOS27BottomTabViewContainer(
                         },
                         effects = {
                             val p = searchGlassProgressAnim.value
-                            if (!settings.reduceTransparency) {
-                                vibrancy()
-                            }
+                            appleGlassColorControls(
+                                isLight = isLightTheme,
+                                isFrosted = settings.glassVariant == "frosted",
+                                reduceTransparency = settings.reduceTransparency
+                            )
                             blur(effectiveGlassBlur.toPx())
                             if (effectiveGlassRefraction > 0f) {
                                 lens(

@@ -444,8 +444,7 @@ fun ProfilePhotoCropModal(
                         },
                         valueRange = 1f..4f,
                         activeTrackColor = s.accentColor,
-                        modifier = Modifier
-                            .fillMaxWidth()
+                        controlModifier = Modifier
                             .semantics { contentDescription = "Zoom da foto" }
                             .testTag("avatar_zoom_slider")
                     )

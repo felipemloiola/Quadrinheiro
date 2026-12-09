@@ -7,7 +7,10 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -23,7 +26,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.model.ReaderProfile
@@ -34,11 +43,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+@OptIn(ExperimentalLayoutApi::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 internal fun ProfileEditorScreen(profile: ReaderProfile, settings: AppSettings,
     onBack: () -> Unit, onSave: (ReaderProfile, String) -> Unit,
     onHandleChange: (String) -> Unit = {}, handleFeedback: String = "",
-    onEditFavorite: (Boolean, Int) -> Unit = { _, _ -> }) {
+    onEditFavorite: (Boolean, Int) -> Unit = { _, _ -> },
+    favoriteSlotModifier: @Composable (Boolean, Int) -> Modifier = { _, _ -> Modifier }) {
     val theme = LocalIOS27Theme.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -52,6 +63,7 @@ internal fun ProfileEditorScreen(profile: ReaderProfile, settings: AppSettings,
     var avatar by rememberSaveable { mutableStateOf(profile.avatarUrl) }
     var banner by rememberSaveable { mutableStateOf(settings.profileBannerUrl) }
     var bannerSearchOpen by remember { mutableStateOf(false) }
+    var bannerArtworkJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     var imageBusy by remember { mutableStateOf(false) }
     var imageError by remember { mutableStateOf<String?>(null) }
     var pendingBanner by remember { mutableStateOf<Bitmap?>(null) }
@@ -83,8 +95,10 @@ internal fun ProfileEditorScreen(profile: ReaderProfile, settings: AppSettings,
     BackHandler(onBack = onBack)
     val editorScroll = rememberLazyListState()
     val backCollapsed by rememberScrollCollapsed(editorScroll)
+    val navigationGlass = rememberNavigationGlass()
+    val backCollapseFraction = rememberScrollEdgeFraction(editorScroll)
     Box(Modifier.fillMaxSize()) {
-    LazyColumn(Modifier.fillMaxSize().testTag("profile_editor"), state = editorScroll,
+    LazyColumn(Modifier.fillMaxSize().then(navigationGlass.content).testTag("profile_editor"), state = editorScroll,
         contentPadding = PaddingValues(20.dp, 68.dp, 20.dp, 200.dp), verticalArrangement = Arrangement.spacedBy(24.dp)) {
         item {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
@@ -104,6 +118,26 @@ internal fun ProfileEditorScreen(profile: ReaderProfile, settings: AppSettings,
                 val bannerHeight = 132.dp
                 val avatarSize = 76.dp
                 val halfAvatar = 38.dp
+                val measurer = rememberTextMeasurer()
+                val textStyle = LocalTextStyle.current.copy(fontSize = 12.5.sp)
+                val density = LocalDensity.current
+                val actionWidth = with(density) {
+                    listOf("Buscar arte", "Galeria").sumOf { measurer.measure(it, textStyle, softWrap = false).size.width }
+                        .toDp() + 102.dp
+                }
+                val bannerActions: @Composable (Modifier) -> Unit = { position ->
+                    FlowRow(position.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ProfileArtworkAction("Buscar arte", Icons.Default.Search, "search_profile_banner", !imageBusy) {
+                            bannerSearchOpen = true
+                        }
+                        ProfileArtworkAction("Galeria", Icons.Default.PhotoLibrary, "gallery_profile_banner", !imageBusy) {
+                            bannerPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        }
+                    }
+                }
+                BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val actionsFitBesideAvatar = maxWidth >= 104.dp + actionWidth
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -205,60 +239,30 @@ internal fun ProfileEditorScreen(profile: ReaderProfile, settings: AppSettings,
                             .background(theme.bgPrimary)
                             .padding(2.5.dp)
                             .clip(CircleShape)
-                            .clickable(enabled = !imageBusy) {
+                            .semantics { contentDescription = "Alterar foto do perfil" }
+                            .clickable(enabled = !imageBusy, role = Role.Button) {
                                 avatarPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                             }
                     ) {
                         UserAvatar(profile.copy(avatarUrl = avatar, avatarPreset = preset), sizeDp = 71)
                     }
 
-                    Row(
-                        modifier = Modifier
-                            .align(Alignment.BottomStart)
-                            .fillMaxWidth()
-                            .height(halfAvatar)
-                            .padding(start = 104.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        val pillBg = theme.textPrimary.copy(alpha = if (theme.isDark) 0.10f else 0.07f)
-                        Box(
-                            modifier = Modifier
-                                .height(32.dp)
-                                .clip(CircleShape)
-                                .background(pillBg)
-                                .clickable(enabled = !imageBusy) { bannerSearchOpen = true }
-                                .padding(horizontal = 12.dp)
-                                .testTag("search_profile_banner"),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                                Icon(Icons.Default.Search, contentDescription = null, tint = theme.textPrimary, modifier = Modifier.size(14.dp))
-                                Text("Buscar arte", color = theme.textPrimary, fontSize = 12.5.sp, maxLines = 1)
-                            }
-                        }
-                        Box(
-                            modifier = Modifier
-                                .height(32.dp)
-                                .clip(CircleShape)
-                                .background(pillBg)
-                                .clickable(enabled = !imageBusy) {
-                                    bannerPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                                }
-                                .padding(horizontal = 12.dp)
-                                .testTag("gallery_profile_banner"),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                                Icon(Icons.Default.PhotoLibrary, contentDescription = null, tint = theme.textPrimary, modifier = Modifier.size(14.dp))
-                                Text("Galeria", color = theme.textPrimary, fontSize = 12.5.sp, maxLines = 1)
-                            }
-                        }
+                    if (actionsFitBesideAvatar) {
+                        bannerActions(Modifier.align(Alignment.BottomStart).padding(start = 104.dp))
                     }
                 }
-                if (avatar.isBlank()) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (!actionsFitBesideAvatar) bannerActions(Modifier)
+                }
+                }
+                if (avatar.isBlank()) FlowRow(
+                    modifier = Modifier.fillMaxWidth().selectableGroup(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
                     com.example.model.AppleAvatarPreset.entries.forEach { choice ->
-                        Box(Modifier.size(44.dp).clip(CircleShape).clickable { preset = choice.id }, contentAlignment = Alignment.Center) {
+                        Box(Modifier.size(48.dp).clip(CircleShape).semantics { contentDescription = choice.label }
+                            .selectable(selected = preset == choice.id, role = Role.RadioButton, onClick = { preset = choice.id }),
+                            contentAlignment = Alignment.Center) {
                             UserAvatar(profile.copy(avatarUrl = "", avatarPreset = choice.id), sizeDp = 36)
                         }
                     }
@@ -305,11 +309,26 @@ internal fun ProfileEditorScreen(profile: ReaderProfile, settings: AppSettings,
                 listOf(false to "HQs favoritas", true to "Personagens favoritos").forEach { (characters, label) ->
                     Text(label, color = theme.textPrimary)
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) { repeat(4) { slot ->
-                        val name = if (characters) settings.profileFavoriteCharacters.getOrNull(slot) else settings.profileFavoriteComicIds.getOrNull(slot)
-                        val source = if (characters) settings.profileShowcaseDetails["character:$name"].orEmpty() else settings.profileShowcaseDetails["comic:$name"]?.let(com.example.data.ProfileShowcase::restoreComic)?.coverUrl.orEmpty()
-                        Box(Modifier.weight(1f).aspectRatio(if (characters) 1f else 2f / 3f).clip(RoundedCornerShape(12.dp)).background(theme.bgSecondary).clickable { onEditFavorite(characters, slot) }, contentAlignment = Alignment.Center) {
-                            if (source.isNotBlank()) ProfileImage(source, name, Modifier.fillMaxSize(), face = characters)
-                            else Icon(Icons.Default.Add, "Escolher ${slot + 1}", tint = theme.textSecondary)
+                        val id = if (characters) settings.profileFavoriteCharacters.getOrNull(slot)
+                            else settings.profileFavoriteComicIds.getOrNull(slot)
+                        val comic = settings.profileShowcaseDetails["comic:$id"]
+                            ?.let(com.example.data.ProfileShowcase::restoreComic)
+                        val source = if (characters) settings.profileShowcaseDetails["character:$id"].orEmpty()
+                            else comic?.coverUrl.orEmpty()
+                        val name = if (characters) id else comic?.displayTitle
+                        val type = if (characters) "personagem" else "HQ favorita"
+                        val action = if (id == null) "Escolher" else "Editar"
+                        Box(
+                            Modifier.weight(1f).aspectRatio(if (characters) 1f else 2f / 3f)
+                                .clip(RoundedCornerShape(12.dp)).background(theme.bgSecondary)
+                                .then(favoriteSlotModifier(characters, slot))
+                                .semantics { contentDescription = name ?: "$action $type ${slot + 1}" }
+                                .combinedClickable(role = Role.Button, onLongClickLabel = "Opções do favorito",
+                                    onLongClick = { onEditFavorite(characters, slot) }, onClick = { onEditFavorite(characters, slot) }),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (source.isNotBlank()) ProfileImage(source, null, Modifier.fillMaxSize(), face = characters)
+                            else Icon(Icons.Default.Add, null, tint = theme.textSecondary)
                         }
                     } }
                 }
@@ -333,25 +352,51 @@ internal fun ProfileEditorScreen(profile: ReaderProfile, settings: AppSettings,
         }
     }
         SettingsBackButton(onBack, Modifier.align(Alignment.TopStart).padding(start = 20.dp, top = 12.dp),
-            collapsed = backCollapsed, label = "Perfil")
+            backdrop = navigationGlass.backdrop, collapsed = backCollapsed, label = "Perfil", collapseFraction = { backCollapseFraction.value })
     }
     if (bannerSearchOpen) {
         val favoriteTitle = settings.profileFavoriteComicIds.firstOrNull()?.let { settings.profileShowcaseDetails["comic:$it"]?.let(com.example.data.ProfileShowcase::restoreComic)?.displayTitle }.orEmpty()
         val character = settings.profileFavoriteCharacters.firstOrNull().orEmpty().substringBefore('(').trim()
         BannerArtworkPicker(initialQuery = favoriteTitle.ifBlank { character }, initialKind = if (favoriteTitle.isBlank() && character.isNotBlank()) "character" else "volume",
-            onClose = { bannerSearchOpen = false },
-            onGallery = { bannerSearchOpen = false; bannerPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
-            onChoose = { art ->
+            onClose = {
+                bannerArtworkJob?.cancel()
                 bannerSearchOpen = false
-                scope.launch {
+            },
+            onGallery = { bannerPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+            onChoose = { art ->
+                if (!imageBusy && pendingBanner == null) bannerArtworkJob = scope.launch {
                     imageBusy = true; imageError = null
                     try { pendingBanner = com.example.data.CatalogBanners.bitmap(art.url) }
                     catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
                     catch (_: Exception) { imageError = "Não foi possível preparar essa arte. Escolha outra ou use a galeria." }
                     finally { imageBusy = false }
                 }
-            })
+            },
+            preparing = imageBusy || pendingBanner != null,
+            preparationError = imageError)
     }
-    pendingBanner?.let { bitmap -> BannerCropModal(bitmap, { pendingBanner = null }, { banner = it; pendingBanner = null }) }
+    pendingBanner?.let { bitmap ->
+        BannerCropModal(bitmap, { pendingBanner = null }, {
+            banner = it
+            pendingBanner = null
+            bannerSearchOpen = false
+        })
+    }
     pendingAvatar?.let { bitmap -> ProfilePhotoCropModal(bitmap, onDismiss = { pendingAvatar = null }, onConfirmCrop = { avatar = it; pendingAvatar = null }) }
+}
+
+@Composable
+private fun ProfileArtworkAction(label: String, icon: ImageVector, tag: String, enabled: Boolean, onClick: () -> Unit) {
+    val theme = LocalIOS27Theme.current
+    Box(Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).testTag(tag)
+        .clickable(enabled = enabled, role = Role.Button, onClick = onClick), contentAlignment = Alignment.Center) {
+        Row(Modifier.heightIn(min = 32.dp).clip(CircleShape)
+            .background(theme.textPrimary.copy(alpha = if (theme.isDark) .10f else .07f))
+            .padding(horizontal = 12.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            val ink = theme.textPrimary.copy(alpha = if (enabled) 1f else .48f)
+            Icon(icon, null, tint = ink, modifier = Modifier.size(14.dp))
+            Text(label, color = ink, fontSize = 12.5.sp)
+        }
+    }
 }

@@ -8,8 +8,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
@@ -25,6 +25,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
@@ -32,23 +35,28 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.ui.theme.*
 import com.kyant.backdrop.Backdrop
 import com.kyant.backdrop.drawBackdrop
 import com.kyant.backdrop.effects.*
-import com.kyant.backdrop.highlight.Highlight
 import com.kyant.backdrop.shadow.InnerShadow
 import com.kyant.backdrop.shadow.Shadow
-import com.kyant.shapes.ContinuousCapsule
 import com.kyant.shapes.ContinuousRoundedRectangle
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.first
@@ -60,9 +68,9 @@ import kotlin.math.tanh
 
 /** The menu is measured once at its final size. Springs only transform its render layer. */
 @Composable
-internal fun RetainedGlassMenu(state: LiquidGlassMenuHostState, backdrop: Backdrop, modifier: Modifier) {
-    val textMeasurer=androidx.compose.ui.text.rememberTextMeasurer()
-    val menuTextStyle=androidx.compose.material3.LocalTextStyle.current.copy(fontSize=14.sp,fontWeight=androidx.compose.ui.text.font.FontWeight.Medium)
+internal fun RetainedGlassMenu(state: LiquidGlassMenuHostState, backdrop: Backdrop, modifier: Modifier, hostOrigin: Offset) {
+    val textMeasurer = rememberTextMeasurer()
+    val menuTextStyle = androidx.compose.material3.LocalTextStyle.current.copy(fontSize = 14.sp, lineHeight = 20.sp)
     val motion by rememberUpdatedState(LocalAppMotion.current)
     val active = state.currentRequest
     var retained by remember { mutableStateOf<LiquidGlassMenuRequest?>(null) }
@@ -70,10 +78,9 @@ internal fun RetainedGlassMenu(state: LiquidGlassMenuHostState, backdrop: Backdr
     val y = remember { Animatable(0f) }
     var hovered by remember { mutableStateOf<Int?>(null) }
     var drag by remember { mutableStateOf(Offset.Zero) }
-    var hostOrigin by remember { mutableStateOf(Offset.Zero) }
     DisposableEffect(state) {
         state.menuProgressProvider = { ((x.value + y.value) * 0.5f).coerceIn(0f, 1f) }
-        onDispose { state.menuProgressProvider = null }
+        onDispose { state.menuProgressProvider = null; state.onTriggerDrag = null }
     }
     SideEffect { if (active != null) retained = active }
     LaunchedEffect(active?.id) {
@@ -106,20 +113,19 @@ internal fun RetainedGlassMenu(state: LiquidGlassMenuHostState, backdrop: Backdr
     val request = active ?: retained ?: return
     if (request.items.isEmpty()) return
     val currentRequest by rememberUpdatedState(request)
+    var triggerCandidate by remember(request.id, request.items) { mutableStateOf<Int?>(null) }
     val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
     val palette = LocalIOS27Theme.current
     val settings = LocalAppSettings.current
+    val materials = LocalAppleMaterials.current
     val dark = LocalIsDarkTheme.current
     // Text-bearing menus need a regular material even over white/black artwork.
     // Keep the opacity preference within a contrast-safe range for this surface.
-    val surfaceAlpha=if(settings.reduceTransparency)1f else
-        ((if(dark).80f else .86f)*settings.glassOpacity).coerceIn(if(dark).74f else .78f,.94f)
-    val rowHeight = if (density.fontScale > 1.2f) (32f * density.fontScale + 16f).dp else 48.dp
-    val highlightY by animateFloatAsState(
-        with(density) { (rowHeight + .5.dp).toPx() } * (hovered ?: 0),
-        motion.spring(.62f, 560f), label = "menuHighlightPosition"
-    )
+    val surfaceAlpha = if (settings.reduceTransparency) 1f else {
+        val floor = maxOf(if (dark) 0.74f else 0.78f, request.minimumSurfaceAlpha).coerceAtMost(0.94f)
+        ((if (dark) 0.80f else 0.86f) * settings.glassOpacity).coerceIn(floor, 0.94f)
+    }
     var previousHovered by remember(request.id) { mutableStateOf<Int?>(null) }
     LaunchedEffect(hovered) {
         if (hovered != null && hovered != previousHovered && !motion.reduced) {
@@ -129,54 +135,147 @@ internal fun RetainedGlassMenu(state: LiquidGlassMenuHostState, backdrop: Backdr
     }
     val firstItemFocus = remember(request.id) { FocusRequester() }
     val windowInfo = androidx.compose.ui.platform.LocalWindowInfo.current
-    val focusIndex = request.items.indexOfFirst { it.selected }.coerceAtLeast(0)
+    val focusIndex = if (request.selectionMenu) request.items.indexOfFirst { it.selected }.coerceAtLeast(0) else 0
     BackHandler(active != null) { state.dismissMenu() }
     fun choose(index: Int) {
-        if (state.currentRequest?.id != currentRequest.id) return
-        val item = currentRequest.items.getOrNull(index) ?: return
-        item.onClick()
-        state.dismissMenu(currentRequest.id)
+        val live = state.currentRequest ?: return
+        if (live.id != currentRequest.id || live.items !== currentRequest.items) return
+        val item = live.items.getOrNull(index) ?: return
+        state.dismissMenu(live.id, restoreFocus = live.selectionMenu)
+        if (!live.selectionMenu || !item.selected) item.onClick()
     }
-    BoxWithConstraints(modifier.fillMaxSize().safeDrawingPadding().onGloballyPositioned { hostOrigin = it.positionInRoot() }) {
-        val widest=remember(request.items.map {it.label},density.fontScale,menuTextStyle){request.items.maxOfOrNull {textMeasurer.measure(androidx.compose.ui.text.AnnotatedString(it.label),menuTextStyle).size.width} ?: 0}
-        // 14 outer + 24 inner padding, 18 check, 18 icon, 20 gaps; leave room for selected weight.
-        val menuWidth = minOf(maxOf(with(density){widest.toDp()}+104.dp,with(density){request.anchorBounds.width.toDp()},140.dp), maxWidth - 28.dp)
-        val fullMenuHeight = rowHeight * request.items.size + .5.dp * (request.items.size - 1) + 14.dp
+    BoxWithConstraints(modifier) {
+        val hasIcons = remember(request.items) { request.items.any { it.icon != null } }
+        val slotSpacing = 8.dp
+        val iconWidth = 18.dp
+        val checkWidth = 24.dp
+        val outerPadding = 10.dp
+        val horizontalRowPadding = 6.dp
+        val verticalTextPadding = 10.dp
+        val dividerHeight = .5.dp
+        val widthWithoutText = (outerPadding + horizontalRowPadding) * 2 +
+            (if (request.selectionMenu) checkWidth + slotSpacing else 0.dp) +
+            (if (hasIcons) iconWidth + slotSpacing else 0.dp)
+        val labelStyles = remember(request.items, request.selectionMenu, menuTextStyle) {
+            request.items.map {
+                menuTextStyle.copy(fontWeight = if (request.selectionMenu && it.selected) FontWeight.SemiBold else FontWeight.Medium)
+            }
+        }
+        val widest = remember(request.items, labelStyles, textMeasurer) {
+            request.items.indices.maxOf { index ->
+                textMeasurer.measure(AnnotatedString(request.items[index].label), labelStyles[index]).size.width
+            }
+        }
+        val menuWidth = minOf(
+            maxOf(with(density) { widest.toDp() } + widthWithoutText, with(density) { request.anchorBounds.width.toDp() }, 140.dp),
+            maxWidth - 28.dp
+        ).coerceAtLeast(1.dp)
+        val width = with(density) { menuWidth.roundToPx() }
+        val textWidth = with(density) {
+            (width - 2 * outerPadding.roundToPx() - 2 * horizontalRowPadding.roundToPx() -
+                (if (request.selectionMenu) checkWidth.roundToPx() + slotSpacing.roundToPx() else 0) -
+                (if (hasIcons) iconWidth.roundToPx() + slotSpacing.roundToPx() else 0)).coerceAtLeast(1)
+        }
+        val rowHeightsPx = remember(request.items, density, labelStyles, textMeasurer, textWidth) { with(density) {
+            request.items.indices.map { index ->
+                val labelHeight = textMeasurer.measure(
+                    AnnotatedString(request.items[index].label), labelStyles[index],
+                    constraints = Constraints(maxWidth = textWidth)
+                ).size.height
+                maxOf(48.dp.roundToPx(), labelHeight + 2 * verticalTextPadding.roundToPx())
+            }
+        } }
+        val rowOffsetsPx = remember(request.items, density, rowHeightsPx) { with(density) {
+            var position = outerPadding.roundToPx()
+            request.items.mapIndexed { index, item ->
+                val start = position
+                position += rowHeightsPx[index]
+                if (item.showDividerBelow && index < request.items.lastIndex) position += dividerHeight.roundToPx()
+                start
+            }
+        } }
+        val fullMenuHeight = with(density) {
+            (rowOffsetsPx.last() + rowHeightsPx.last() + outerPadding.roundToPx()).toDp()
+        }
         val menuHeight = minOf(fullMenuHeight, maxHeight - 28.dp).coerceAtLeast(1.dp)
         val scrollable = menuHeight < fullMenuHeight
-        val width = with(density) { menuWidth.roundToPx() }
         val height = with(density) { menuHeight.roundToPx() }
+        val highlightY by animateFloatAsState(
+            rowOffsetsPx[hovered?.coerceIn(rowOffsetsPx.indices) ?: 0].toFloat(),
+            motion.spring(.62f, 560f), label = "menuHighlightPosition"
+        )
         val margin = with(density) { 14.dp.roundToPx() }
         val source = request.anchorBounds
         val anchor = IntRect(source.left - hostOrigin.x.roundToInt(), source.top - hostOrigin.y.roundToInt(),
             source.right - hostOrigin.x.roundToInt(), source.bottom - hostOrigin.y.roundToInt())
         val right = anchor.center.x > constraints.maxWidth / 2
-        val down = constraints.maxHeight - anchor.top - with(density) { 92.dp.roundToPx() } >= height || anchor.top < height
+        val below = constraints.maxHeight - anchor.top - margin
+        val above = anchor.bottom - margin
+        val down = below >= height || (above < height && below >= above)
         val left = (if (right) anchor.right - width else anchor.left).coerceIn(margin, (constraints.maxWidth - width - margin).coerceAtLeast(margin))
         val top = (if (down) anchor.top else anchor.bottom - height).coerceIn(margin, (constraints.maxHeight - height - margin).coerceAtLeast(margin))
-        if (active != null) Box(Modifier.fillMaxSize().pointerInput(request.id) {
-            awaitEachGesture { awaitFirstDown(false); state.dismissMenu() }
+        val menuScroll = rememberScrollState()
+        SideEffect {
+            state.onTriggerDrag = if (active == null) null else dragFromTrigger@{ point, released ->
+                if (!point.isSpecified) {
+                    hovered = null
+                    triggerCandidate = null
+                    drag = Offset.Zero
+                    return@dragFromTrigger
+                }
+                val local = point - hostOrigin - Offset(left.toFloat(), top.toFloat())
+                val contentY = local.y + menuScroll.value
+                hovered = if (local.x in 0f..width.toFloat() && local.y in 0f..height.toFloat()) {
+                    rowOffsetsPx.indices.firstOrNull { i -> contentY >= rowOffsetsPx[i] && contentY < rowOffsetsPx[i] + rowHeightsPx[i] }
+                } else null
+                hovered?.let { triggerCandidate = it }
+                drag = if (released) Offset.Zero else point - Offset(source.center.x.toFloat(), source.center.y.toFloat())
+                if (released) {
+                    val chosen = if (request.selectionMenu) triggerCandidate else hovered
+                    hovered = null
+                    triggerCandidate = null
+                    if (chosen == null) state.dismissMenu(request.id) else choose(chosen)
+                }
+            }
+        }
+        if (active != null) Box(Modifier.fillMaxSize().pointerInput(active.id) {
+            awaitEachGesture { awaitFirstDown(false).consume(); state.dismissMenu(active.id) }
         })
         val safeAnchorW = anchor.width.coerceAtLeast(with(density) { 36.dp.roundToPx() }).toFloat()
         val safeAnchorH = anchor.height.coerceAtLeast(with(density) { 36.dp.roundToPx() }).toFloat()
+        val baseRatioX = (safeAnchorW / width.coerceAtLeast(1)).coerceIn(0.08f, 1f)
+        val baseRatioY = (safeAnchorH / height.coerceAtLeast(1)).coerceIn(0.08f, 1f)
         val anchorCornerDp = with(density) { (minOf(safeAnchorW, safeAnchorH) * 0.5f).toDp() }
         Box(
             Modifier
                 .offset { IntOffset(left, top) }
                 .size(menuWidth, menuHeight)
                 .testTag("retained_glass_menu")
-                .then(if (!scrollable && active != null) Modifier.pointerInput(request.id, rowHeight) {
+                .then(
+                    when {
+                        active == null -> Modifier.clearAndSetSemantics { }
+                        request.triggerLabel.isNotBlank() -> Modifier.semantics { paneTitle = request.triggerLabel }
+                        else -> Modifier
+                    }
+                )
+                .onPreviewKeyEvent {
+                    if (active != null && it.key == Key.Escape) {
+                        if (it.type == KeyEventType.KeyUp) state.dismissMenu(active.id)
+                        true
+                    } else false
+                }
+                .then(if (!scrollable && active != null) Modifier.pointerInput(request.id, request.items, rowOffsetsPx, rowHeightsPx) {
                     awaitEachGesture {
                         val first = awaitFirstDown(pass = PointerEventPass.Initial)
-                        val rowPx = rowHeight.toPx()
-                        val stride = (rowHeight + .5.dp).toPx()
                         fun row(position: Offset): Int? {
-                            val yPos = position.y - 7.dp.toPx()
-                            if (position.x < 0f || position.x >= size.width || yPos < 0f) return null
-                            val index = (yPos / stride).toInt()
-                            return index.takeIf { it in currentRequest.items.indices && yPos - it * stride < rowPx }
+                            val edge = outerPadding.toPx()
+                            if (position.x < edge || position.x >= size.width - edge) return null
+                            return rowOffsetsPx.indices.firstOrNull { index ->
+                                position.y >= rowOffsetsPx[index] && position.y < rowOffsetsPx[index] + rowHeightsPx[index]
+                            }
                         }
                         hovered = row(first.position)
+                        var candidate = hovered
                         first.consume()
                         try {
                             while (true) {
@@ -185,9 +284,11 @@ internal fun RetainedGlassMenu(state: LiquidGlassMenuHostState, backdrop: Backdr
                                 if (change.isConsumed || event.changes.any { it.id != first.id && it.pressed }) break
                                 drag = change.position - first.position
                                 hovered = row(change.position)
+                                hovered?.let { candidate = it }
                                 change.consume()
                                 if (!change.pressed) {
-                                    hovered?.let(::choose)
+                                    val next = if (request.selectionMenu) candidate else hovered
+                                    if (next != null) choose(next) else state.dismissMenu(request.id)
                                     break
                                 }
                             }
@@ -195,7 +296,7 @@ internal fun RetainedGlassMenu(state: LiquidGlassMenuHostState, backdrop: Backdr
                     }
                 } else Modifier)
         ) {
-            // 1. Liquid Glass Droplet Shell: morphs smoothly from the circular/capsule trigger into a 26.dp G2 card
+            // The shell morphs from the trigger into a 34.dp continuous rounded card
             // with volume-preserving jelly overshoot and tanh finger-drag elasticity (never squashing text glyphs).
             Box(
                 Modifier
@@ -204,8 +305,6 @@ internal fun RetainedGlassMenu(state: LiquidGlassMenuHostState, backdrop: Backdr
                         val xv = x.value
                         val yv = y.value
                         val clamped = ((xv + yv) * 0.5f).coerceIn(0f, 1f)
-                        val baseRatioX = (safeAnchorW / width.coerceAtLeast(1)).coerceIn(0.08f, 1f)
-                        val baseRatioY = (safeAnchorH / height.coerceAtLeast(1)).coerceIn(0.08f, 1f)
                         val overY = (yv - 1f).coerceAtLeast(0f)
                         val overX = (xv - 1f).coerceAtLeast(0f)
                         val dragStretchX = if (motion.reduced) 0f else (abs(drag.x).coerceAtMost(220f) / 220f) * 0.045f
@@ -219,14 +318,16 @@ internal fun RetainedGlassMenu(state: LiquidGlassMenuHostState, backdrop: Backdr
                         scaleY = (baseRatioY + (1f - baseRatioY) * yv - overX * 0.10f + dragStretchY - dragStretchX * 0.30f).coerceAtLeast(0.06f)
                         translationX = (if (right) anchor.right - left - width else anchor.left - left) * (1f - clamped) + rubberX
                         translationY = (if (down) anchor.top - top else anchor.bottom - top - height) * (1f - clamped) + rubberY
-                        alpha = (minOf(xv, yv) * 4.2f).coerceIn(0f, 1f)
+                        alpha = if (motion.reduced) 1f else (clamped / .20f).coerceIn(0f, 1f)
                     }
                     .drawBackdrop(
                         backdrop = backdrop,
                         shape = {
                             val clamped = ((x.value + y.value) * 0.5f).coerceIn(0f, 1f)
-                            val radiusDp = androidx.compose.ui.unit.lerp(anchorCornerDp, 26.dp, clamped)
-                            ContinuousRoundedRectangle(radiusDp)
+                            val radiusDp = androidx.compose.ui.unit.lerp(anchorCornerDp, 34.dp, clamped)
+                            val scale = minOf(baseRatioX + (1f - baseRatioX) * clamped,
+                                baseRatioY + (1f - baseRatioY) * clamped)
+                            ContinuousRoundedRectangle(radiusDp / scale)
                         },
                         highlight = {
                             if (settings.reduceTransparency) null
@@ -249,6 +350,7 @@ internal fun RetainedGlassMenu(state: LiquidGlassMenuHostState, backdrop: Backdr
                                 blur((8.5f * settings.glassBlurIntensity).coerceIn(4f, 22f).dp.toPx())
                             }
                             if (!settings.reduceTransparency &&
+                                materials.edgeRefraction &&
                                 settings.enableLensRefraction &&
                                 this.size.isSpecified &&
                                 this.size.width > 4f &&
@@ -269,7 +371,37 @@ internal fun RetainedGlassMenu(state: LiquidGlassMenuHostState, backdrop: Backdr
                                 }
                             }
                         },
-                        onDrawSurface = { drawRect((if (dark) Color(0xFF16161D) else Color.White).copy(alpha = surfaceAlpha)) }
+                        onDrawSurface = {
+                            val surface = if (dark) Color(0xFF16161D) else Color.White
+                            if (settings.reduceTransparency || size.width < 2f) {
+                                drawRect(surface.copy(alpha = surfaceAlpha))
+                            } else {
+                                // Let the refracted scene show around the rim while keeping the text column legible.
+                                val rim = (12.dp.toPx() / size.width).coerceAtMost(.25f)
+                                val edge = surface.copy(alpha = surfaceAlpha * .58f)
+                                val inkSupport = surface.copy(alpha = surfaceAlpha)
+                                drawRect(Brush.horizontalGradient(0f to edge, rim to inkSupport,
+                                    (1f - rim) to inkSupport, 1f to edge))
+                            }
+                            if (request.readingColumnSupport && !settings.reduceTransparency) {
+                                val sideFade = 22.dp.toPx().coerceAtMost(size.width / 3f)
+                                val verticalInset = 7.dp.toPx().coerceAtMost(size.height / 4f)
+                                if (sideFade > 0f && size.height > 0f) {
+                                    val fade = sideFade / size.width
+                                    drawRoundRect(
+                                        brush = Brush.horizontalGradient(
+                                            0f to surface.copy(alpha = 0f),
+                                            fade to surface.copy(alpha = .92f),
+                                            1f - fade to surface.copy(alpha = .92f),
+                                            1f to surface.copy(alpha = 0f)
+                                        ),
+                                        topLeft = Offset(0f, verticalInset),
+                                        size = Size(size.width, size.height - 2 * verticalInset),
+                                        cornerRadius = CornerRadius(22.dp.toPx())
+                                    )
+                                }
+                            }
+                        }
                     )
             )
 
@@ -293,7 +425,7 @@ internal fun RetainedGlassMenu(state: LiquidGlassMenuHostState, backdrop: Backdr
                         }
                     }
                     .graphicsLayer {
-                        val contentProgress = (((x.value + y.value) * 0.5f - 0.16f) / 0.84f).coerceIn(0f, 1f)
+                        val contentProgress = (((x.value + y.value) * 0.5f - 0.38f) / 0.62f).coerceIn(0f, 1f)
                         val uniformScale = if (motion.reduced) 1f else (0.90f + 0.10f * contentProgress)
                         val rubberX = if (motion.reduced) 0f else 14f * tanh(drag.x / 160f)
                         val rubberY = if (motion.reduced) 0f else 14f * tanh(drag.y / 160f)
@@ -305,28 +437,29 @@ internal fun RetainedGlassMenu(state: LiquidGlassMenuHostState, backdrop: Backdr
                         alpha = if (motion.reduced) 1f else (contentProgress * 1.25f).coerceIn(0f, 1f)
                     }
             ) {
-                if (!scrollable && hovered != null) {
+                val hoveredRow = hovered?.takeIf { it in rowHeightsPx.indices }
+                if (!scrollable && hoveredRow != null) {
                     Box(
                         Modifier
                             .fillMaxWidth()
-                            .height(rowHeight)
-                            .padding(horizontal = 7.dp)
-                            .graphicsLayer { translationY = 7.dp.toPx() + highlightY }
+                            .height(with(density) { rowHeightsPx[hoveredRow].toDp() })
+                            .padding(horizontal = outerPadding)
+                            .graphicsLayer { translationY = highlightY }
                             .background(
                                 if (dark) Color.White.copy(alpha = .15f) else Color.Black.copy(alpha = .085f),
                                 ContinuousRoundedRectangle(19.dp)
                             )
                     )
                 }
-                val scrollModifier = if (scrollable) Modifier.verticalScroll(rememberScrollState()) else Modifier
-                Column(scrollModifier.padding(vertical = 7.dp)) {
+                val scrollModifier = if (scrollable) Modifier.verticalScroll(menuScroll) else Modifier
+                Column(
+                    scrollModifier.padding(vertical = outerPadding)
+                        .then(if (request.selectionMenu) Modifier.selectableGroup() else Modifier)
+                ) {
                     request.items.forEachIndexed { index, item ->
-                        Row(Modifier.fillMaxWidth().height(rowHeight).padding(horizontal = 7.dp)
+                        val isSelected = request.selectionMenu && item.selected
+                        Row(Modifier.fillMaxWidth().height(with(density) { rowHeightsPx[index].toDp() }).padding(horizontal = outerPadding)
                             .clip(ContinuousRoundedRectangle(19.dp))
-                            .background(when {
-                                item.selected && hovered == null -> palette.accent.copy(alpha = .10f)
-                                else -> Color.Transparent
-                            })
                             .then(if (active != null && index == focusIndex) Modifier.focusRequester(firstItemFocus) else Modifier)
                             .semantics { if (request.selectionMenu) selected = item.selected }
                             .clickable(
@@ -335,27 +468,45 @@ internal fun RetainedGlassMenu(state: LiquidGlassMenuHostState, backdrop: Backdr
                                 role = if (request.selectionMenu) Role.RadioButton else Role.Button,
                                 onClick = { choose(index) }
                             )
-                            .padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            .padding(horizontal = horizontalRowPadding), verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(slotSpacing)) {
                             if (active != null && index == focusIndex) {
-                                LaunchedEffect(active.id, index) {
+                                val targetId = active.id
+                                LaunchedEffect(targetId, index, focusIndex) {
                                     // The menu rows are subcomposed during layout.
                                     snapshotFlow { windowInfo.isWindowFocused }.first { it }
                                     androidx.compose.runtime.withFrameNanos { }
-                                    firstItemFocus.requestFocus()
+                                    if (state.currentRequest?.id == targetId && focusIndex == index) {
+                                        try {
+                                            firstItemFocus.requestFocus()
+                                        } catch (_: IllegalStateException) {
+                                            // FocusTargetNode may detach mid-dismiss or during rapid reopen.
+                                        }
+                                    }
                                 }
                             }
-                            if (request.selectionMenu) Box(Modifier.width(18.dp)) {
-                                if (item.selected) Icon(Icons.Default.Check, null, tint = palette.accent, modifier = Modifier.size(18.dp))
+                            if (request.selectionMenu) Box(Modifier.width(checkWidth), contentAlignment = Alignment.CenterStart) {
+                                if (isSelected) Icon(Icons.Default.Check, null, tint = palette.accent, modifier = Modifier.size(iconWidth))
                             }
-                            Text(item.label, modifier = Modifier.weight(1f), fontSize = 14.sp, lineHeight = 20.sp,
-                                style = menuTextStyle,
-                                fontWeight = if (item.selected) androidx.compose.ui.text.font.FontWeight.SemiBold else androidx.compose.ui.text.font.FontWeight.Medium,
-                                color = if (item.selected) palette.accent else palette.textPrimary, maxLines = 2)
-                            item.icon?.let { Icon(it, null, tint = palette.textSecondary, modifier = Modifier.size(18.dp)) }
+                            val destructiveColor = higDestructiveRed(!dark)
+                            val itemTextColor = when {
+                                item.destructive -> destructiveColor
+                                isSelected -> palette.accent
+                                else -> palette.textPrimary
+                            }
+                            val itemIconTint = when {
+                                item.destructive -> destructiveColor
+                                isSelected -> palette.accent
+                                else -> palette.textSecondary
+                            }
+                            if (hasIcons) Box(Modifier.width(iconWidth)) {
+                                item.icon?.let { Icon(it, null, tint = itemIconTint, modifier = Modifier.size(iconWidth)) }
+                            }
+                            Text(item.label, modifier = Modifier.weight(1f), style = labelStyles[index], color = itemTextColor)
                         }
-                        if (index < request.items.lastIndex) Box(Modifier.fillMaxWidth().padding(horizontal = 13.dp)
-                            .height(.5.dp).testTag("menu-divider-$index")
+                        if (item.showDividerBelow && index < request.items.lastIndex) Box(Modifier.fillMaxWidth()
+                            .padding(horizontal = outerPadding + horizontalRowPadding)
+                            .height(dividerHeight).testTag("menu-divider-$index")
                             .background(if (dark) Color.White.copy(alpha = .11f) else Color.Black.copy(alpha = .08f)))
                     }
                 }

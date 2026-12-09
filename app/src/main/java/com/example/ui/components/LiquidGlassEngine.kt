@@ -647,7 +647,7 @@ fun ProgressiveBlurContent(
     val useFallbackGradient =
         settings.reduceTransparency ||
             backdrop === emptyBackdrop() ||
-            LiquidGlassBackdropScope.isRecordingAny() ||
+            (backdrop is LayerBackdrop && LiquidGlassBackdropScope.isRecording(backdrop.graphicsLayer)) ||
             unrecordedLayer ||
             !isRenderEffectSupported() ||
             blurRadius.value < 0.5f
@@ -1060,7 +1060,8 @@ fun rememberAdaptiveLiquidGlassInk(
                 pendingSample &&
                 backdropActive &&
                 !isExtremeFling &&
-                !LiquidGlassBackdropScope.isRecordingAny() &&
+                !(backdrop is LayerBackdrop && LiquidGlassBackdropScope.isRecording(backdrop.graphicsLayer)) &&
+                (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q || !LiquidGlassBackdropScope.isRecordingAny()) &&
                 !layerBlocked &&
                 !sampleLayer.isReleased &&
                 c != null &&

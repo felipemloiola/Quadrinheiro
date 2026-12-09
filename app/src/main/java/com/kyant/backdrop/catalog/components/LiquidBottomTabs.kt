@@ -42,6 +42,9 @@ import androidx.compose.ui.unit.lerp
 import androidx.compose.ui.util.fastCoerceIn
 import androidx.compose.ui.util.fastRoundToInt
 import androidx.compose.ui.util.lerp
+import com.example.ui.components.adaptiveGlassHighlight
+import com.example.ui.components.appleGlassColorControls
+import com.example.ui.theme.LocalAppSettings
 import com.kyant.backdrop.Backdrop
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberCombinedBackdrop
@@ -238,6 +241,7 @@ fun LiquidBottomTabs(
         }
 
         val combinedTabsBackdrop = rememberCombinedBackdrop(backdrop, tabsBackdrop)
+        val appSettings = LocalAppSettings.current
 
         // Camada 1: Barra principal de fundo (64.dp -> 54.dp), com refração e aberração cromática reais
         Row(
@@ -249,10 +253,19 @@ fun LiquidBottomTabs(
                     backdrop = backdrop,
                     shape = { ContinuousCapsule },
                     highlight = {
-                        Highlight.Default.copy(alpha = if (isLightTheme) 0.5f else 0.35f)
+                        adaptiveGlassHighlight(
+                            isLight = isLightTheme,
+                            alpha = if (isLightTheme) 0.5f else 0.35f
+                        )
                     },
                     effects = {
-                        if (vibrancyEnabled) vibrancy()
+                        if (vibrancyEnabled) {
+                            appleGlassColorControls(
+                                isLight = isLightTheme,
+                                isFrosted = appSettings.glassVariant == "frosted",
+                                reduceTransparency = appSettings.reduceTransparency
+                            )
+                        }
                         blur(effectiveBlur.toPx())
                         if (effectiveRefraction > 0f) {
                             lens(
@@ -362,7 +375,10 @@ fun LiquidBottomTabs(
                     },
                     highlight = {
                         val progress = dampedDragAnimation.pressProgress
-                        Highlight.Default.copy(alpha = lerp(0.22f, 1f, progress))
+                        adaptiveGlassHighlight(
+                            isLight = isLightTheme,
+                            alpha = lerp(0.22f, 1f, progress)
+                        )
                     },
                     shadow = {
                         val progress = dampedDragAnimation.pressProgress

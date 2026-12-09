@@ -21,6 +21,8 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.fastCoerceAtMost
 import androidx.compose.ui.util.lerp
+import com.example.ui.components.adaptiveGlassHighlight
+import com.example.ui.components.appleGlassColorControls
 import com.example.ui.theme.LocalAppSettings
 import com.example.ui.theme.LocalIOS27Theme
 import com.kyant.backdrop.Backdrop
@@ -28,7 +30,6 @@ import com.kyant.backdrop.catalog.utils.InteractiveHighlight
 import com.kyant.backdrop.drawBackdrop
 import com.kyant.backdrop.effects.blur
 import com.kyant.backdrop.effects.lens
-import com.kyant.backdrop.effects.vibrancy
 import com.kyant.shapes.Capsule
 import kotlin.math.abs
 import kotlin.math.atan2
@@ -78,8 +79,19 @@ fun LiquidButton(
             .drawBackdrop(
                 backdrop = backdrop,
                 shape = { Capsule() },
+                highlight = {
+                    if (settings.reduceTransparency) null
+                    else adaptiveGlassHighlight(
+                        isLight = isLightTheme,
+                        alpha = if (isLightTheme) 0.72f else 0.58f
+                    )
+                },
                 effects = {
-                    vibrancy()
+                    appleGlassColorControls(
+                        isLight = isLightTheme,
+                        isFrosted = settings.glassVariant == "frosted",
+                        reduceTransparency = settings.reduceTransparency
+                    )
                     val blurPx = effectiveBlurPx.toPx()
                     if (blurPx >= 1f && !blurPx.isNaN()) {
                         blur(blurPx)

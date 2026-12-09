@@ -80,7 +80,7 @@ internal fun ListCoverCropDialog(initial:ComicList,onApply:(ComicList)->Unit,onB
                     ListArtwork(draft,Modifier.width(64.dp).aspectRatio(2f).clip(RoundedCornerShape(6.dp)))
                     Column(Modifier.weight(1f)) {
                         Text("Zoom · ${(draft.coverZoom*100).toInt()}%",color=t.textPrimary,fontSize=12.sp)
-                        AppleSlider(value=draft.coverZoom,min=1f,max=3f,step=.01f,onChange={draft=draft.copy(coverZoom=it)},modifier=Modifier.semantics {contentDescription="Zoom da capa"})
+                        AppleSlider(value=draft.coverZoom,min=1f,max=3f,step=.01f,onChange={draft=draft.copy(coverZoom=it)},controlModifier=Modifier.semantics {contentDescription="Zoom da capa"})
                     }
                 }
                 CurationGlassAction("Centralizar",{draft=draft.copy(coverX=.5f,coverY=.5f,coverZoom=1f)},Modifier.fillMaxWidth(),icon=Icons.Default.Replay)

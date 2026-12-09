@@ -3,6 +3,7 @@ package com.example.ui.components
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -113,7 +114,10 @@ internal fun LiquidGlassPillButton(
     slotIndex: Int = 0,
     height: Dp = 50.dp,
     fontSize: TextUnit = 14.5.sp,
-    accessibilityLabel: String? = null
+    accessibilityLabel: String? = null,
+    destructive: Boolean = false,
+    busy: Boolean = false,
+    wrapLabel: Boolean = false
 ) {
     val backdrop = rememberCurrentBackdrop()
     val theme = LocalIOS27Theme.current
@@ -151,14 +155,18 @@ internal fun LiquidGlassPillButton(
         )
     }
 
+    val destructiveRed = higDestructiveRed(!isDark)
     val foregroundColor = when {
+        destructive && prominent -> Color.White
+        destructive -> destructiveRed
         prominent -> theme.bgPrimary
         else -> theme.textPrimary
-    }.copy(alpha = if (enabled) 1f else 0.42f)
+    }.copy(alpha = if (enabled || busy) 1f else 0.42f)
 
     val opaqueFallback = settings.reduceTransparency
     val glassAlpha = ((if (!isDark) 0.56f else 0.44f) * settings.glassOpacity).coerceIn(0.28f, 0.86f)
     val surfaceFill = when {
+        destructive && prominent -> destructiveRed.copy(alpha = if (opaqueFallback) 0.96f else 0.90f)
         prominent -> theme.textPrimary.copy(alpha = if (opaqueFallback) 0.96f else 0.90f)
         opaqueFallback -> if (!isDark) Color(0xFFF2F2F7).copy(alpha = 0.94f) else Color(0xFF1C1C22).copy(alpha = 0.94f)
         else -> if (!isDark) Color.White.copy(alpha = glassAlpha) else Color(0xFF15151B).copy(alpha = glassAlpha)
@@ -166,7 +174,7 @@ internal fun LiquidGlassPillButton(
 
     Row(
         modifier = modifier
-            .height(height)
+            .then(if (wrapLabel) Modifier.heightIn(min = height) else Modifier.height(height))
             .semantics {
                 if (accessibilityLabel != null) contentDescription = accessibilityLabel
             }
@@ -257,11 +265,12 @@ internal fun LiquidGlassPillButton(
                             }
                         } else null,
                         onDrawSurface = {
-                            drawRect(surfaceFill)
+                            if (!prominent) drawRect(surfaceFill)
                         }
                     )
                 }
             )
+            .then(if (prominent && !opaqueFallback) Modifier.background(surfaceFill, ContinuousCapsule) else Modifier)
             .clickable(
                 interactionSource = interactionSource,
                 indication = if (opaqueFallback) LocalIndication.current else null,
@@ -276,11 +285,13 @@ internal fun LiquidGlassPillButton(
                         .then(interactiveHighlight.gestureModifier)
                 } else Modifier
             )
-            .padding(horizontal = 18.dp),
+            .padding(horizontal = 18.dp, vertical = if (wrapLabel) 10.dp else 0.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        if (icon != null) {
+        if (busy) {
+            IOSLoadingIndicator(Modifier.size(18.dp), foregroundColor)
+        } else if (icon != null) {
             Icon(
                 imageVector = icon,
                 contentDescription = null,
@@ -293,8 +304,8 @@ internal fun LiquidGlassPillButton(
             color = foregroundColor,
             fontSize = fontSize,
             fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-            softWrap = false,
+            maxLines = if (wrapLabel) Int.MAX_VALUE else 1,
+            softWrap = wrapLabel,
             overflow = TextOverflow.Ellipsis
         )
     }
@@ -304,6 +315,7 @@ internal fun LiquidGlassPillButton(
  * Circular Liquid Glass button with jelly bounce, radial AGSL highlight, icon rotation/morph,
  * and seamless droplet cross-morphing when paired with [LiquidGlassMenuHostState].
  */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 internal fun LiquidMorphingIconButton(
     icon: ImageVector,
@@ -316,7 +328,9 @@ internal fun LiquidMorphingIconButton(
     menuId: String? = null,
     iconRotationWhenMenuOpen: Float = 0f,
     adaptiveLuminance: Boolean = false,
-    onAnchorBoundsChanged: ((IntRect) -> Unit)? = null
+    onAnchorBoundsChanged: ((IntRect) -> Unit)? = null,
+    iconTint: Color = Color.Unspecified,
+    iconSize: Dp = 20.dp
 ) {
     val backdrop = rememberCurrentBackdrop()
     val theme = LocalIOS27Theme.current
@@ -367,45 +381,50 @@ internal fun LiquidMorphingIconButton(
         fallbackColor = theme.textPrimary,
         fallbackIsLightBackground = !isDark
     )
-    val resolvedTint = (if (adaptiveLuminance) adaptiveInk.color else theme.textPrimary)
+    val resolvedTint = (if (iconTint != Color.Unspecified) iconTint
+        else if (adaptiveLuminance) adaptiveInk.color else theme.textPrimary)
         .copy(alpha = if (enabled) 1f else 0.42f)
 
     val glassAlpha = ((if (!isDark) 0.54f else 0.40f) * settings.glassOpacity).coerceIn(0.24f, 0.85f)
     val surfaceFill = if (opaqueFallback) {
-        if (!isDark) Color(0xFFF2F2F7).copy(alpha = 0.94f) else Color(0xFF1C1C22).copy(alpha = 0.94f)
+        if (!isDark) Color(0xFFF2F2F7) else Color(0xFF1C1C22)
     } else {
         if (!isDark) Color.White.copy(alpha = glassAlpha) else Color(0xFF15151B).copy(alpha = glassAlpha)
     }
 
     var coordsRef by remember { mutableStateOf<LayoutCoordinates?>(null) }
 
+    val minimumTouchSize = 48.dp
+    fun activate() {
+        coordsRef?.takeIf { it.isAttached }?.let { coords ->
+            val p = coords.positionInRoot()
+            val sz = coords.size
+            onAnchorBoundsChanged?.invoke(
+                IntRect(
+                    left = p.x.roundToInt(),
+                    top = p.y.roundToInt(),
+                    right = (p.x + sz.width).roundToInt(),
+                    bottom = (p.y + sz.height).roundToInt()
+                )
+            )
+        }
+        if (!motion.reduced && menuId != null) {
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        }
+        onClick()
+    }
     Box(
         modifier = modifier
-            .sizeIn(minWidth = 44.dp, minHeight = 44.dp)
+            .sizeIn(minWidth = minimumTouchSize, minHeight = minimumTouchSize)
             .then(if (adaptiveLuminance) adaptiveInk.samplingModifier else Modifier)
-            .clickable(
+            .trackMenuPress(menuHost, menuId)
+            .combinedClickable(
                 interactionSource = interactionSource,
                 indication = if (opaqueFallback) LocalIndication.current else null,
-                enabled = enabled,
-                role = Role.Button,
-                onClick = {
-                    coordsRef?.takeIf { it.isAttached }?.let { coords ->
-                        val p = coords.positionInRoot()
-                        val sz = coords.size
-                        onAnchorBoundsChanged?.invoke(
-                            IntRect(
-                                left = p.x.roundToInt(),
-                                top = p.y.roundToInt(),
-                                right = (p.x + sz.width).roundToInt(),
-                                bottom = (p.y + sz.height).roundToInt()
-                            )
-                        )
-                    }
-                    if (!motion.reduced && menuId != null) {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    }
-                    onClick()
-                }
+                enabled = enabled, role = Role.Button,
+                onLongClickLabel = if (menuId != null) "Mostrar opções" else null,
+                onLongClick = if (menuId != null) ::activate else null,
+                onClick = ::activate
             )
             .then(
                 if (!opaqueFallback && enabled) {
@@ -439,7 +458,7 @@ internal fun LiquidMorphingIconButton(
                     if (opaqueFallback) {
                         Modifier
                             .graphicsLayer {
-                                val s = lerp(1f, 1.08f, pressProgress) * morphScale()
+                                val s = lerp(1f, 1.05f, pressProgress) * morphScale()
                                 scaleX = s
                                 scaleY = s
                             }
@@ -497,7 +516,7 @@ internal fun LiquidMorphingIconButton(
                                 layerBlock = if (!motion.reduced) {
                                     {
                                         if (this.size.isSpecified && this.size.width > 0f && this.size.height > 0f) {
-                                            val swell = lerp(1f, 1.13f, pressProgress) * morphScale()
+                                            val swell = lerp(1f, 1.065f, pressProgress) * morphScale()
                                             val maxOffset = this.size.minDimension
                                             val offset = interactiveHighlight.offset
                                             val symNudge = if (coordinator != null && coordinator.activeIndex >= 0 && coordinator.activeIndex != slotIndex) {
@@ -532,17 +551,82 @@ internal fun LiquidMorphingIconButton(
                 contentDescription = contentDescription,
                 tint = resolvedTint,
                 modifier = Modifier
-                    .size(20.dp)
+                    .size(iconSize)
                     .graphicsLayer {
                         if (!motion.reduced) {
                             val mp = hostProgress().coerceIn(0f, 1f)
                             rotationZ = mp * iconRotationWhenMenuOpen
-                            val iconScale = lerp(1f, 0.72f, mp) * lerp(1f, 1.08f, pressProgress)
+                            val iconScale = lerp(1f, 0.72f, mp)
                             scaleX = iconScale
                             scaleY = iconScale
                         }
                     }
             )
         }
+    }
+}
+
+/**
+ * HIG capsule text action (`>= 44.dp` hit target, subtle translucent tint press feedback,
+ * optional leading icon, and HIG destructive red support).
+ */
+@Composable
+fun AppleTextAction(
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    icon: ImageVector? = null,
+    destructive: Boolean = false,
+    color: Color = Color.Unspecified,
+    fontSize: TextUnit = 13.5.sp,
+    fontWeight: FontWeight = FontWeight.SemiBold,
+    contentPadding: PaddingValues = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+    maxLines: Int = 2
+) {
+    val theme = LocalIOS27Theme.current
+    val isDark = LocalIsDarkTheme.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val resolvedColor = when {
+        destructive -> higDestructiveRed(!isDark)
+        color != Color.Unspecified -> color
+        else -> theme.accent
+    }
+    val effectiveColor = resolvedColor.copy(alpha = resolvedColor.alpha * (if (enabled) 1f else 0.42f))
+
+    Row(
+        modifier = modifier
+            .heightIn(min = 44.dp)
+            .pressScaleFeedback(interactionSource, targetScale = 0.97f)
+            .clip(ContinuousCapsule)
+            .background(if (isPressed && enabled) resolvedColor.copy(alpha = 0.10f) else Color.Transparent)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                enabled = enabled,
+                role = Role.Button,
+                onClick = onClick
+            )
+            .padding(contentPadding),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)
+    ) {
+        if (icon != null) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = effectiveColor,
+                modifier = Modifier.size(16.dp)
+            )
+        }
+        Text(
+            text = label,
+            color = effectiveColor,
+            fontSize = fontSize,
+            fontWeight = fontWeight,
+            maxLines = maxLines,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }

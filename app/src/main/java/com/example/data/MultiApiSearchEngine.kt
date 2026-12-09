@@ -97,15 +97,18 @@ open class MultiApiSearchEngine {
     open fun searchOnlineProgressive(query: String, searchLanguage: String = "PT", provider: String = "MULTI", hdCovers: Boolean = true): Flow<List<ComicEntry>> =
         search(query, searchLanguage, provider, hdCovers, reportUnavailable = false)
 
-    internal fun searchForUser(query: String, searchLanguage: String, provider: String, hdCovers: Boolean): Flow<List<ComicEntry>> =
-        search(query, searchLanguage, provider, hdCovers, reportUnavailable = true)
+    internal fun searchForUser(
+        query: String, searchLanguage: String, provider: String, hdCovers: Boolean, groupWorks: Boolean = true
+    ): Flow<List<ComicEntry>> =
+        search(query, searchLanguage, provider, hdCovers, reportUnavailable = true, groupWorks = groupWorks)
 
     private fun search(
-        query: String, searchLanguage: String, provider: String, hdCovers: Boolean, reportUnavailable: Boolean
+        query: String, searchLanguage: String, provider: String, hdCovers: Boolean, reportUnavailable: Boolean,
+        groupWorks: Boolean = true
     ): Flow<List<ComicEntry>> = channelFlow {
         val literal = query.trim().take(100)
         if (literal.length < 2) { send(emptyList()); return@channelFlow }
-        val key = searchCacheKey(literal, searchLanguage, provider, hdCovers)
+        val key = searchCacheKey(literal, searchLanguage, provider, hdCovers) + if (groupWorks) "" else "|editions"
         val saved = synchronized(cache) { cache[key] }
         if (saved != null) { send(saved); return@channelFlow }
         val variants = CatalogSearchPolicy.searchTerms(literal, ModernCatalog.current.map { it.displayTitle }).take(3)
@@ -118,8 +121,10 @@ open class MultiApiSearchEngine {
                 sourceAnswered = true
                 if (batch.isEmpty()) return
                 pool = CatalogSearchPolicy.unique(pool + batch.filter(PortugueseSearchPolicy::accepts).map(AdditionalCatalogSources::localize)).take(120)
-                emitted = CatalogWorkIdentity.preferred(CatalogSearchPolicy.ranked(pool, variants, searchLanguage)).take(60)
-                ModernCatalog.accept(emitted); send(emitted)
+                val ranked = CatalogSearchPolicy.ranked(pool, variants, searchLanguage, groupWorks)
+                emitted = (if (groupWorks) CatalogWorkIdentity.preferred(ranked) else ranked).take(60)
+                if (groupWorks) ModernCatalog.accept(emitted)
+                send(emitted)
             }
         }
         supervisorScope {

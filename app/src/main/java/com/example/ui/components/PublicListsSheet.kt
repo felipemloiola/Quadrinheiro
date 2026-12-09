@@ -37,7 +37,7 @@ internal fun PublicListsSheet(onClose:()->Unit,onComic:(ComicEntry)->Unit) {
         if(loading) LoadingLine(Modifier.fillMaxWidth())
         if(error) {
             Text("Não foi possível carregar as listas públicas.",color=theme.textSecondary,modifier=Modifier.padding(16.dp))
-            TextButton(onClick=::load){Text("Tentar novamente")}
+            AppleTextAction(label = "Tentar novamente", onClick = ::load, modifier = Modifier.padding(horizontal = 8.dp))
         }
         LazyColumn(Modifier.weight(1f),contentPadding=PaddingValues(16.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
             if(!loading && !error && lists.isEmpty()) item {Text("Nenhuma lista publicada por enquanto",color=theme.textSecondary)}

@@ -73,12 +73,13 @@ fun BannerCropModal(bitmap: Bitmap,onDismiss:()->Unit,onConfirm:(String)->Unit) 
             }
             Text("Arraste para enquadrar. Use dois dedos para ampliar.",style=MaterialTheme.typography.bodySmall,color=t.textSecondary)
             val zoomLabel = Modifier.semantics { contentDescription = "Zoom do banner" }
-            if (busy) {
-                Slider(zoom, {}, valueRange = 1f..4f, enabled = false, modifier = zoomLabel)
-            } else {
-                AppleSlider(zoom, { zoom = it; offset = clamp(offset, it) },
-                    valueRange = 1f..4f, modifier = zoomLabel)
-            }
+            AppleSlider(
+                value = zoom,
+                onValueChange = { zoom = it; offset = clamp(offset, it) },
+                valueRange = 1f..4f,
+                controlModifier = zoomLabel,
+                enabled = !busy
+            )
             CropPositionControls(offset, positionLimit(zoom), { offset = it }, t.textPrimary, enabled = !busy)
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp),verticalAlignment=Alignment.CenterVertically) {
                 LiquidGlassPillButton("Repor", onClick = { zoom = 1f; offset = Offset.Zero }, enabled = !busy, modifier = Modifier.weight(1f))

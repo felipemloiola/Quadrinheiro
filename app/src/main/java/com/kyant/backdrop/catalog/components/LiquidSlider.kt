@@ -21,6 +21,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -43,6 +44,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
@@ -92,7 +94,9 @@ fun LiquidSlider(
     isLightTheme: Boolean = !LocalIsDarkTheme.current,
     accentColor: Color = LocalIOS27Theme.current.accent,
     commitOnRelease: Boolean = false,
-    valueStep: Float? = null
+    valueStep: Float? = null,
+    enabled: Boolean = true,
+    controlModifier: Modifier = Modifier
 ) {
     val trackColor =
         if (isLightTheme) Color(0xFF787880).copy(alpha = 0.24f)
@@ -114,6 +118,7 @@ fun LiquidSlider(
         modifier
             .fillMaxWidth()
             .height(36.dp)
+            .alpha(if (enabled) 1f else 0.45f)
             .onSizeChanged { sz ->
                 if (sz.width > 0) {
                     totalWidthPx = sz.width.toFloat()
@@ -193,7 +198,7 @@ fun LiquidSlider(
                     freezeSnapshot = isScrollInProgress && !isDraggingNow && dampedDragAnimation.pressProgress <= 0.005f
                 ))
                 .onKeyEvent { event ->
-                    if (event.type != KeyEventType.KeyDown) return@onKeyEvent false
+                    if (!enabled || event.type != KeyEventType.KeyDown) return@onKeyEvent false
                     val step = valueStep ?: rangeSpan / 20f
                     val direction = if (isLtr) 1f else -1f
                     val current = dampedDragAnimation.targetValue
@@ -207,92 +212,101 @@ fun LiquidSlider(
                     dampedDragAnimation.updateValue(commit(next))
                     true
                 }
-                .focusable()
-                .pointerInput(Unit) {
-                    awaitEachGesture {
-                        val down = awaitFirstDown()
-                        val anim = currentDampedAnim
-                        val range = currentValueRange
-                        val usableWidth = currentUsableTrackWidth
-                        val trackInset = currentTrackInsetPx
-                        val thumbWidth = currentThumbWidthPx
-                        val ltr = currentIsLtr
-                        val direction = if (ltr) 1f else -1f
-                        val touchSlop = viewConfiguration.touchSlop
+                .then(controlModifier)
+                .focusable(enabled = enabled)
+                .then(
+                    if (enabled) {
+                        Modifier.pointerInput(Unit) {
+                            awaitEachGesture {
+                                val down = awaitFirstDown()
+                                val anim = currentDampedAnim
+                                val range = currentValueRange
+                                val usableWidth = currentUsableTrackWidth
+                                val trackInset = currentTrackInsetPx
+                                val thumbWidth = currentThumbWidthPx
+                                val ltr = currentIsLtr
+                                val direction = if (ltr) 1f else -1f
+                                val touchSlop = viewConfiguration.touchSlop
 
-                        fun valueAt(x: Float): Float {
-                            val progress = ((x - trackInset - thumbWidth / 2) / usableWidth).coerceIn(0f, 1f)
-                            return lerp(range.start, range.endInclusive, if (ltr) progress else 1f - progress)
-                        }
+                                fun valueAt(x: Float): Float {
+                                    val progress = ((x - trackInset - thumbWidth / 2) / usableWidth).coerceIn(0f, 1f)
+                                    return lerp(range.start, range.endInclusive, if (ltr) progress else 1f - progress)
+                                }
 
-                        val initialValue = anim.value.coerceIn(range)
-                        val visualProgress = if (ltr) anim.progress else 1f - anim.progress
-                        val thumbLeft = trackInset + usableWidth * visualProgress
-                        val thumbSlop = thumbWidth * 0.35f
-                        val onThumb = down.position.x in (thumbLeft - thumbSlop)..(thumbLeft + thumbWidth + thumbSlop)
-                        var horizontalDrag = false
-                        var released = false
+                                val initialValue = anim.value.coerceIn(range)
+                                val visualProgress = if (ltr) anim.progress else 1f - anim.progress
+                                val thumbLeft = trackInset + usableWidth * visualProgress
+                                val thumbSlop = thumbWidth * 0.35f
+                                val onThumb = down.position.x in (thumbLeft - thumbSlop)..(thumbLeft + thumbWidth + thumbSlop)
+                                var horizontalDrag = false
+                                var released = false
 
-                        try {
-                            while (true) {
-                                val event = awaitPointerEvent(PointerEventPass.Initial)
-                                val change = event.changes.fastFirstOrNull { it.id == down.id } ?: break
-                                if (change.isConsumed || event.changes.any { it.id != down.id && it.pressed }) break
+                                try {
+                                    while (true) {
+                                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                                        val change = event.changes.fastFirstOrNull { it.id == down.id } ?: break
+                                        if (change.isConsumed || event.changes.any { it.id != down.id && it.pressed }) break
 
-                                val delta = change.position - down.position
-                                if (!change.pressed) {
-                                    released = true
-                                    if (!horizontalDrag && !onThumb && delta.getDistance() <= touchSlop &&
-                                        change.position.x in 0f..size.width.toFloat() &&
-                                        change.position.y in 0f..size.height.toFloat()
-                                    ) {
-                                        anim.updateValue(commit(valueAt(change.position.x)))
+                                        val delta = change.position - down.position
+                                        if (!change.pressed) {
+                                            released = true
+                                            if (!horizontalDrag && !onThumb && delta.getDistance() <= touchSlop &&
+                                                change.position.x in 0f..size.width.toFloat() &&
+                                                change.position.y in 0f..size.height.toFloat()
+                                            ) {
+                                                anim.updateValue(commit(valueAt(change.position.x)))
+                                            }
+                                            if (horizontalDrag) change.consume()
+                                            break
+                                        }
+
+                                        if (!horizontalDrag) {
+                                            if (abs(delta.y) > touchSlop && abs(delta.y) >= abs(delta.x)) break
+                                            if (abs(delta.x) <= touchSlop || abs(delta.x) <= abs(delta.y)) continue
+                                            horizontalDrag = true
+                                            isDraggingNow = true
+                                            SliderTouchLock.isAnySliderActive = true
+                                            view.parent?.requestDisallowInterceptTouchEvent(true)
+                                            anim.press()
+                                        }
+
+                                        val next = if (onThumb) {
+                                            (initialValue + (range.endInclusive - range.start) * delta.x / usableWidth * direction)
+                                                .coerceIn(range)
+                                        } else valueAt(change.position.x)
+                                        anim.updateValue(next)
+                                        if (!deferChanges) currentOnValueChange(next)
+                                        change.consume()
                                     }
-                                    if (horizontalDrag) change.consume()
-                                    break
+                                } finally {
+                                    if (horizontalDrag) {
+                                        val target = when {
+                                            !deferChanges -> anim.targetValue
+                                            released -> commit(anim.targetValue)
+                                            else -> currentValueFn().coerceIn(range)
+                                        }
+                                        anim.animateToValue(target, initialVelocity = 0f)
+                                        anim.release()
+                                        isDraggingNow = false
+                                        SliderTouchLock.isAnySliderActive = false
+                                        view.parent?.requestDisallowInterceptTouchEvent(false)
+                                    }
                                 }
-
-                                if (!horizontalDrag) {
-                                    if (abs(delta.y) > touchSlop && abs(delta.y) >= abs(delta.x)) break
-                                    if (abs(delta.x) <= touchSlop || abs(delta.x) <= abs(delta.y)) continue
-                                    horizontalDrag = true
-                                    isDraggingNow = true
-                                    SliderTouchLock.isAnySliderActive = true
-                                    view.parent?.requestDisallowInterceptTouchEvent(true)
-                                    anim.press()
-                                }
-
-                                val next = if (onThumb) {
-                                    (initialValue + (range.endInclusive - range.start) * delta.x / usableWidth * direction)
-                                        .coerceIn(range)
-                                } else valueAt(change.position.x)
-                                anim.updateValue(next)
-                                if (!deferChanges) currentOnValueChange(next)
-                                change.consume()
-                            }
-                        } finally {
-                            if (horizontalDrag) {
-                                val target = when {
-                                    !deferChanges -> anim.targetValue
-                                    released -> commit(anim.targetValue)
-                                    else -> currentValueFn().coerceIn(range)
-                                }
-                                anim.animateToValue(target, initialVelocity = 0f)
-                                anim.release()
-                                isDraggingNow = false
-                                SliderTouchLock.isAnySliderActive = false
-                                view.parent?.requestDisallowInterceptTouchEvent(false)
                             }
                         }
+                    } else {
+                        Modifier
                     }
-                }
+                )
                 .semantics {
+                    if (!enabled) disabled()
                     progressBarRangeInfo = ProgressBarRangeInfo(
                         current = (if (isDraggingNow) dampedDragAnimation.targetValue else value())
                             .fastCoerceIn(valueRange.start, valueRange.endInclusive),
                         range = valueRange
                     )
                     setProgress { target ->
+                        if (!enabled) return@setProgress false
                         dampedDragAnimation.updateValue(commit(target))
                         true
                     }

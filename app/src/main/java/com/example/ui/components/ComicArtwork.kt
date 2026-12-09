@@ -186,7 +186,7 @@ private fun ExpandedCoverContent(url:String,title:String,source:Rect?,onClose:()
             }
             if (adjusting) {
                 AppleSlider(scale, ::setZoom, valueRange = 1f..5f,
-                    modifier = Modifier.semantics { contentDescription = "Zoom da capa" })
+                    controlModifier = Modifier.semantics { contentDescription = "Zoom da capa" })
                 CropPositionControls(offset, positionLimit(scale), { if (!closing) offset = it }, theme.textPrimary)
             }
         }

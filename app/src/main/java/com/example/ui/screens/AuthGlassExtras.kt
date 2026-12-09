@@ -35,6 +35,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.ui.components.IOSLoadingIndicator
 import com.example.ui.components.liquidGlass
 import com.example.ui.theme.LocalIOS27Theme
 
@@ -45,6 +46,7 @@ private fun AuthCircleAction(
     tag: String,
     enabled: Boolean,
     onClick: () -> Unit,
+    busy: Boolean = false,
     content: @Composable () -> Unit
 ) {
     val motion by androidx.compose.runtime.rememberUpdatedState(com.example.ui.theme.LocalAppMotion.current)
@@ -58,7 +60,7 @@ private fun AuthCircleAction(
     Box(
         modifier = Modifier
             .size(54.dp)
-            .graphicsLayer { scaleX = scale; scaleY = scale; alpha = if (enabled) 1f else 0.45f }
+            .graphicsLayer { scaleX = scale; scaleY = scale; alpha = if (enabled || busy) 1f else 0.45f }
             .liquidGlass(shape = CircleShape, elevation = 4.dp)
             .clip(CircleShape)
             .clickable(enabled = enabled, interactionSource = interactions, indication = null, role = Role.Button, onClick = onClick)
@@ -71,6 +73,7 @@ private fun AuthCircleAction(
 @Composable
 internal fun AuthAlternativeActions(
     enabled: Boolean,
+    googleLoading: Boolean,
     showGuest: Boolean,
     onGoogle: () -> Unit,
     onGuest: () -> Unit
@@ -80,8 +83,12 @@ internal fun AuthAlternativeActions(
         horizontalArrangement = Arrangement.spacedBy(20.dp, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        AuthCircleAction("Continuar com Google", "auth_google_button", enabled, onGoogle) {
-            Image(painterResource(R.drawable.ic_google_g), contentDescription = null, modifier = Modifier.size(24.dp))
+        AuthCircleAction(
+            if (googleLoading) "Conectando com Google" else "Continuar com Google",
+            "auth_google_button", enabled, onGoogle, busy = googleLoading
+        ) {
+            if (googleLoading) IOSLoadingIndicator()
+            else Image(painterResource(R.drawable.ic_google_g), contentDescription = null, modifier = Modifier.size(24.dp))
         }
         if (showGuest) AuthCircleAction("Explorar como convidado", "auth_guest_button", enabled, onGuest) {
             Icon(Icons.Outlined.PersonOutline, contentDescription = null, tint = LocalIOS27Theme.current.textPrimary, modifier = Modifier.size(25.dp))

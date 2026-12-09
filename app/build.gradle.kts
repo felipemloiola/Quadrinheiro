@@ -18,8 +18,8 @@ android {
     minSdk = 24
     targetSdk = 36
     // SIGNED_RELEASE_VERSION_V1: the device review is the local default; publishing CI supplies its own version.
-    versionCode = providers.gradleProperty("releaseVersionCode").orNull?.toInt() ?: 1095
-    versionName = providers.gradleProperty("releaseVersionName").orNull ?: "1.0.91-revisao.10"
+    versionCode = providers.gradleProperty("releaseVersionCode").orNull?.toInt() ?: 1097
+    versionName = providers.gradleProperty("releaseVersionName").orNull ?: "1.0.91-revisao.12"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -73,6 +73,8 @@ android {
     buildConfig = true
   }
   testOptions { unitTests { isIncludeAndroidResources = true } }
+  // Let ART map DEX directly from the APK during a cold launch.
+  packaging.dex.useLegacyPackaging = false
   dependenciesInfo {
     includeInApk = false
     includeInBundle = true
