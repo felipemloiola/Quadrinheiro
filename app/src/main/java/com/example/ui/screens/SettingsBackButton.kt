@@ -289,10 +289,10 @@ internal fun SettingsBackButton(
                         .clipToBounds()
                         .layout { measurable, constraints ->
                             val placeable = measurable.measure(constraints.copy(minWidth = 0))
-                            val width = (placeable.width * (1f - scrollCollapse())).roundToInt()
+                            val width = (placeable.width * backLabelWidth(scrollCollapse())).roundToInt()
                             layout(width, placeable.height) { placeable.placeRelative(0, 0) }
                         }
-                        .graphicsLayer { alpha = 1f - scrollCollapse() }
+                        .graphicsLayer { alpha = backLabelAlpha(scrollCollapse()) }
                         .padding(start = 2.dp, end = 6.dp)
                 )
             } else AnimatedVisibility(
@@ -312,6 +312,16 @@ internal fun SettingsBackButton(
             }
         }
     }
+}
+
+// Fade the full word before reducing its layout slot. The inverse reveals it
+// only when there is room again, even when a drag reverses mid-transition.
+internal fun backLabelAlpha(fraction: Float): Float =
+    1f - (fraction / .32f).coerceIn(0f, 1f)
+
+internal fun backLabelWidth(fraction: Float): Float {
+    val t = ((fraction - .32f) / .44f).coerceIn(0f, 1f)
+    return 1f - t * t * (3f - 2f * t)
 }
 
 @Composable

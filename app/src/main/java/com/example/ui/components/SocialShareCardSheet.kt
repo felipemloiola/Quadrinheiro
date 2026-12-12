@@ -208,19 +208,20 @@ val PREDEFINED_MOMENT_TAGS = listOf(
  * Formata datas ISO ("2026-10-30") para o formato editorial em português ("30 de Outubro de 2026").
  */
 fun formatPortugueseCompletionDate(rawDate: String): String {
-    val clean = rawDate.trim().take(10)
-    val parts = clean.split("-")
-    val monthNames = listOf(
-        "Janeiro", "Fevereiro", "Março", "Abril", "Maio", "Junho",
-        "Julho", "Agosto", "Setembro", "Outubro", "Novembro", "Dezembro"
-    )
-    if (parts.size == 3) {
-        val year = parts[0].toIntOrNull() ?: 2026
-        val monthIdx = ((parts[1].toIntOrNull() ?: 10) - 1).coerceIn(0, 11)
-        val day = (parts[2].toIntOrNull() ?: 30).coerceIn(1, 31)
-        return "Concluído em $day de ${monthNames[monthIdx]} de $year"
+    val parts = rawDate.trim().take(10).split("-")
+    if (parts.size != 3) return ""
+    val year = parts[0].toIntOrNull()?.takeIf { it in 1..9999 } ?: return ""
+    val month = parts[1].toIntOrNull()?.takeIf { it in 1..12 } ?: return ""
+    val day = parts[2].toIntOrNull()?.takeIf { it in 1..31 } ?: return ""
+    val calendar = java.util.GregorianCalendar(java.util.TimeZone.getTimeZone("UTC")).apply {
+        clear()
+        isLenient = false
+        set(year, month - 1, day)
     }
-    return "Concluído em 30 de Outubro de 2026"
+    try { calendar.timeInMillis } catch (_: IllegalArgumentException) { return "" }
+    val months = listOf("Janeiro", "Fevereiro", "Março", "Abril", "Maio", "Junho",
+        "Julho", "Agosto", "Setembro", "Outubro", "Novembro", "Dezembro")
+    return "Concluído em $day de ${months[month - 1]} de $year"
 }
 
 /**
@@ -1361,7 +1362,7 @@ fun SocialShareCardSheetModal(
             sampledColor = sampledCoverColor,
             fallbackAccent = fitnessPalette.moveRingColor
         ),
-        animationSpec = motion.tween(420),
+        animationSpec = motion.tween(240),
         label = "socialCardAuraColor"
     )
 

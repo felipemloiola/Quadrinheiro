@@ -40,13 +40,12 @@ import com.example.model.UsernameVerificationState
 import com.example.ui.components.SocialShareCardType
 import com.example.ui.components.SocialShareRequest
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -54,7 +53,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
@@ -184,7 +183,35 @@ class QuadrinheiroViewModel(
     private val _isInitialBootAndSyncReady = MutableStateFlow(false)
     val isInitialBootAndSyncReady: StateFlow<Boolean> = _isInitialBootAndSyncReady.asStateFlow()
 
-    private var authSessionGeneration: Long = 0L
+    @Volatile private var authSessionGeneration: Long = 0L
+    private data class SessionStamp(val owner: String, val generation: Long)
+    private fun captureSession() = SessionStamp(activeOwnerUid(), authSessionGeneration)
+    private fun isCurrent(session: SessionStamp) =
+        session.generation == authSessionGeneration && session.owner == activeOwnerUid()
+
+    private var libraryPageJob: Job? = null
+    private fun invalidateLibraryPagination() {
+        libraryPageJob?.cancel()
+        libraryPageJob = null
+        lastComicsPageSnapshot = null
+        _isLoadingMoreComics.value = false
+        _hasMoreCloudComics.value = false
+    }
+
+    private fun advanceSession() {
+        authSessionGeneration++
+        lastPushedProfileSignature = ""
+        _lastSyncError.value = null
+        searchJob?.cancel()
+        sequenceJob?.cancel()
+        _remoteResults.value = emptyList()
+        _onlineSequencePool.value = emptyList()
+        _isSearchingApi.value = false
+        invalidateLibraryPagination()
+        recommendationJob?.cancel()
+        activeRecommendationRequest = null
+        _exploreRecommendationState.value = ExploreRecommendationUiState()
+    }
     private val _isLocalRestoreComplete = MutableStateFlow(false)
     val isLocalRestoreComplete: StateFlow<Boolean> = _isLocalRestoreComplete.asStateFlow()
 
@@ -193,15 +220,18 @@ class QuadrinheiroViewModel(
         val ownerUid: String = "",
         val recommendations: List<com.example.data.RecommendedComic> = emptyList(),
         val tasteFingerprint: String = "",
+        val favoriteUniverse: String = "",
         val isRefreshing: Boolean = false,
         val isLegacyProvisional: Boolean = false,
-        val hasComputed: Boolean = false
+        val hasComputed: Boolean = false,
+        val coverage: MultiApiSearchEngine.SearchCoverage? = null
     )
 
     private val _exploreRecommendationState = MutableStateFlow(ExploreRecommendationUiState())
     val exploreRecommendationState: StateFlow<ExploreRecommendationUiState> = _exploreRecommendationState.asStateFlow()
     private var recommendationJob: Job? = null
-    private var requestedRecommendationKey = ""
+    private var restoredRecommendationSession: SessionStamp? = null
+    private var restoringRecommendationSession: SessionStamp? = null
     val curation: com.example.data.CurationController = com.example.data.CurationController(appContext, viewModelScope, ::curationOwnerUid, onFeedbackChanged = {
         val feedback = curationFeedback()
         _exploreRecommendationState.value = _exploreRecommendationState.value.copy(
@@ -214,7 +244,6 @@ class QuadrinheiroViewModel(
     })
     private fun curationFeedback(): com.example.data.RecommendationFeedback = curation.state.value.takeIf { it.owner==activeOwnerUid() }?.feedback
         ?: com.example.data.RecommendationFeedback()
-    private val recommendationJobMutex = kotlinx.coroutines.sync.Mutex()
 
     private var cloudProfileJob: Job? = null
     private var cloudComicsJob: Job? = null
@@ -263,7 +292,6 @@ class QuadrinheiroViewModel(
     private val _appSettings = MutableStateFlow(initial.settings)
     val appSettings: StateFlow<AppSettings> = _appSettings.asStateFlow()
 
-    private var baselineHandleKey: String = UsernameValidator.normalizeHandleKey(initial.profile.handle)
 
     private val _usernameVerification = MutableStateFlow(
         UsernameVerificationState(
@@ -276,6 +304,7 @@ class QuadrinheiroViewModel(
     val usernameVerification: StateFlow<UsernameVerificationState> = _usernameVerification.asStateFlow()
     private var handleCheckJob: Job? = null
     private var persistJob: Job? = null
+    private val persistRevision = java.util.concurrent.atomic.AtomicLong()
     private val pendingCoverPrefetches = mutableListOf<coil.request.Disposable>()
     private var coverPrefetchStopped = false
     private var cloudProfileSaveJob: Job? = null
@@ -372,10 +401,6 @@ class QuadrinheiroViewModel(
     private val _onlineSequencePool = MutableStateFlow<List<ComicEntry>>(emptyList())
     val onlineSequencePool: StateFlow<List<ComicEntry>> = _onlineSequencePool.asStateFlow()
 
-    // Fluxo com debounce(800L) para evitar múltiplas escritas no Firestore/SafeStorage enquanto o usuário arrasta o LiquidSlider
-    private data class ReadingPageUpdate(val ownerUid: String?, val comic: ComicEntry)
-    private val _debouncedReadingPageUpdates = MutableSharedFlow<ReadingPageUpdate>(extraBufferCapacity = 32)
-
     private var searchJob: Job? = null
     private var sequenceJob: Job? = null
     private var toastJob: Job? = null
@@ -406,6 +431,7 @@ class QuadrinheiroViewModel(
     }
 
     init {
+        observeRecommendationConnectivity()
         viewModelScope.launch {
             combine(_currentUserProfile,_cloudUser,_authUiState) { _,_,_->curationOwnerUid() }.collect { curation.activate() }
         }
@@ -442,54 +468,32 @@ class QuadrinheiroViewModel(
             persistTranslatedComic(translatedComic)
         }
 
-        @OptIn(FlowPreview::class)
-        viewModelScope.launch(Dispatchers.IO) {
-            _debouncedReadingPageUpdates
-                .debounce(800L)
-                .collectLatest { update ->
-                    val ownerId = update.ownerUid
-                    if (ownerId != activeOwnerUid()) return@collectLatest
-                    val target = update.comic
-                    storage.saveState(_comics.value, _profile.value, _appSettings.value, ownerId)
-                    QuadrinheiroWidgetsSync.refreshAllWidgetsAsync(appContext)
-                    val uid = activeCloudUid()
-                    val repo = cloudRepo
-                    if (uid != null && repo != null) {
-                        runCatching { repo.saveComic(uid, target) }.onSuccess {
-                            markComicsCleanInMemoryAndStorage(setOf(target.id, target.externalId), target.updatedAt)
-                        }.onFailure {
-                            QuadrinheiroSyncWorker.enqueueDirtySync(appContext)
-                        }
-                    } else if (!isCurrentSessionGuest()) {
-                        QuadrinheiroSyncWorker.enqueueDirtySync(appContext)
-                    }
-                }
-        }
-
-        // Sincroniza o estado em memória quando o usuário altera páginas diretamente pelo Widget na tela inicial
-        viewModelScope.launch(Dispatchers.IO) {
+        viewModelScope.launch {
             QuadrinheiroWidgetStateBus.externalUpdates.collectLatest {
-                val refreshed = storage.loadState()
-                withContext(Dispatchers.Main) {
-                    _comics.value = refreshed.comics
-                    _profile.value = refreshed.profile
+                val session = captureSession()
+                val refreshed = withContext(Dispatchers.IO) { storage.loadAccountState(session.owner) } ?: return@collectLatest
+                if (!isCurrent(session)) return@collectLatest
+                val persistedById = refreshed.comics.associateBy { it.id }
+                _comics.value = _comics.value.map { current ->
+                    persistedById[current.id]?.takeIf { it.updatedAt >= current.updatedAt } ?: current
                 }
+                if (_profile.value.updatedAt == refreshed.profile.updatedAt && !refreshed.profile.isDirty) {
+                    _profile.value = _profile.value.copy(isDirty = false)
+                }
+                _lastSyncError.value = storage.getItem("sync_error_${session.owner}")
+                triggerRecommendationRefreshIfNeeded()
             }
         }
-
         // Hidratação local assíncrona de recomendações no boot (fora da Main Thread, sem aguardar sync remoto)
         viewModelScope.launch(Dispatchers.IO) {
             _isLocalRestoreComplete.value = true
             hydrateRecommendationsForActiveAccountAsync()
         }
 
-        viewModelScope.launch(Dispatchers.IO) {
-            runCatching { com.example.data.ModernCatalog.restoreFromDiskCache(storage) }
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { com.example.data.ModernCatalog.restoreFromDiskCache(storage) }
             delay(600)
             // Se houver itens sujos pendentes de sessão offline anterior e não estiver em modo convidado, agenda o WorkManager
-            if (!storage.isGuestMode() && (initial.comics.any { it.isDirty } || initial.profile.isDirty)) {
-                QuadrinheiroSyncWorker.enqueueDirtySync(appContext)
-            }
             val repo = cloudRepo
             if (repo == null) {
                 _isInitialBootAndSyncReady.value = true
@@ -529,6 +533,7 @@ class QuadrinheiroViewModel(
                         existingSession.uid == user.uid
 
                     if (isValidAuthenticatedUser && user != null) {
+                        if (_cloudUser.value?.uid != user.uid) advanceSession()
                         _cloudUser.value = user
                         val syncedProfile = UserProfile(
                             uid = user.uid,
@@ -543,6 +548,7 @@ class QuadrinheiroViewModel(
                         _authUiState.value = AuthUiState.Authenticated
                         startOrStopCloudListeners(user)
                     } else {
+                        if (_cloudUser.value != null) advanceSession()
                         _cloudUser.value = null
                         startOrStopCloudListeners(null)
                         _isInitialBootAndSyncReady.value = true
@@ -557,7 +563,7 @@ class QuadrinheiroViewModel(
 
             // Auto-heal any existing user comics that still have missing or slow OpenLibrary cover URLs
             // INDEXED_CATALOG_HEALING_V15: build lookup tables once, not one catalog scan per HQ.
-            val healingOwner = activeOwnerUid()
+            val healingSession = captureSession()
             val healingComics = _comics.value
             val catalogIndex = com.example.data.CatalogMatchIndex(CuratedCatalog.curatedComicsCatalog)
             var updatedAny = false
@@ -594,10 +600,11 @@ class QuadrinheiroViewModel(
                 }
             }
 
-            if (updatedAny && activeOwnerUid() == healingOwner && (_comics.value === healingComics)) {
-                // Do not overwrite edits or another account while cover resolution was running.
-                _comics.value = healedList
-                persistAll(healingOwner)
+            withContext(Dispatchers.Main.immediate) {
+                if (updatedAny && isCurrent(healingSession) && _comics.value === healingComics) {
+                    _comics.value = healedList
+                    persistAll(healingSession.owner)
+                }
             }
 
             // Aguarda conclusão da inicialização crítica, restauração de login/estado e sincronização inicial
@@ -613,31 +620,10 @@ class QuadrinheiroViewModel(
         }
     }
 
-    private fun markComicsCleanInMemoryAndStorage(syncedIds: Set<String>, syncedAtMillis: Long = System.currentTimeMillis()) {
-        val validIds = syncedIds.filter { it.isNotBlank() }.toSet()
-        if (validIds.isEmpty()) return
-        var changed = false
-        val cleaned = _comics.value.map { c ->
-            if (c.isDirty && (validIds.contains(c.id) || validIds.contains(c.externalId))) {
-                changed = true
-                c.copy(
-                    isDirty = false,
-                    updatedAt = if (c.updatedAt > 0L) c.updatedAt else syncedAtMillis
-                )
-            } else {
-                c
-            }
-        }
-        if (changed) {
-            _comics.value = cleaned
-        }
-        storage.markComicsSynced(validIds, syncedAtMillis)
-    }
-
     private fun markProfileCleanInMemoryAndStorage(syncedAtMillis: Long, ownerUid: String) {
         if (activeOwnerUid() != ownerUid) { storage.markProfileSynced(syncedAtMillis, ownerUid); return }
         val cur = _profile.value
-        if (cur.isDirty && cur.updatedAt <= syncedAtMillis) {
+        if (cur.isDirty && cur.updatedAt == syncedAtMillis) {
             _profile.value = cur.copy(
                 isDirty = false,
                 updatedAt = if (cur.updatedAt > 0L) cur.updatedAt else syncedAtMillis
@@ -648,9 +634,6 @@ class QuadrinheiroViewModel(
 
     @Volatile
     private var lastPushedProfileSignature: String = ""
-    @Volatile
-    private var lastPushedDirtyBatchSignature: String = ""
-
     private fun computeProfilePushSignature(uid: String, profile: ReaderProfile, settings: AppSettings): String {
         val cleanComics = settings.profileFavoriteComicIds.take(4)
         val cleanChars = settings.profileFavoriteCharacters.take(4)
@@ -718,16 +701,20 @@ class QuadrinheiroViewModel(
     private fun startOrStopCloudListeners(user: CloudAuthUser?) {
         cloudProfileJob?.cancel()
         cloudComicsJob?.cancel()
+        invalidateLibraryPagination()
         val repo = cloudRepo ?: return
         if (user == null || isCurrentSessionGuest()) return
+        val session = captureSession()
+        QuadrinheiroSyncWorker.enqueueDirtySync(appContext, user.uid)
+        _lastSyncError.value = storage.getItem("sync_error_${user.uid}")
 
-        cloudProfileJob = viewModelScope.launch(Dispatchers.IO) {
+        cloudProfileJob = viewModelScope.launch {
             try {
                 repo.observeUserProfile(user.uid)
                     .catch { }
                     .collectLatest { remoteProfile ->
                         try {
-                            if (isCurrentSessionGuest() || activeCloudUid() != user.uid) return@collectLatest
+                            if (!isCurrent(session) || activeCloudUid() != user.uid) return@collectLatest
                             if (remoteProfile != null && (remoteProfile.ownerId == user.uid || remoteProfile.ownerId.isBlank())) {
                                 val (resolvedProfile, shouldPushLocal) = QuadrinheiroCloudRepository.mergeLocalAndRemoteProfile(
                                     localProfile = _profile.value,
@@ -778,7 +765,6 @@ class QuadrinheiroViewModel(
                                 if (UsernameValidator.isValidHandleKey(normKey)) {
                                     storage.reserveLocalHandle(normKey, user.uid)
                                     if (_usernameVerification.value.status == UsernameAvailabilityStatus.IDLE) {
-                                        baselineHandleKey = normKey
                                         _usernameVerification.value = _usernameVerification.value.copy(
                                             inputHandle = UsernameValidator.formatDisplayHandle(resolvedProfile.handle),
                                             normalizedHandle = normKey
@@ -833,14 +819,20 @@ class QuadrinheiroViewModel(
             }
         }
 
-        cloudComicsJob = viewModelScope.launch(Dispatchers.IO) {
+        cloudComicsJob = viewModelScope.launch {
             try {
                 // 1. Carregamento imediato do CACHE LOCAL persistente do Firestore (0 leituras cobradas, 0 delay de rede)
-                val cachedComics = runCatching { repo.fetchComicsFromCache(user.uid, limit = 100L) }.getOrDefault(emptyList())
-                if (cachedComics.isNotEmpty() && !isCurrentSessionGuest() && activeCloudUid() == user.uid) {
+                val cachedComics = try {
+                    repo.fetchComicsFromCache(user.uid, limit = 100L)
+                } catch (cancel: kotlinx.coroutines.CancellationException) {
+                    throw cancel
+                } catch (_: Exception) {
+                    emptyList()
+                }
+                if (cachedComics.isNotEmpty() && isCurrent(session) && activeCloudUid() == user.uid) {
                     val (initialMerged, _) = QuadrinheiroCloudRepository.mergeLocalAndRemoteComics(
                         localComics = _comics.value,
-                        remoteComics = cachedComics.filter(com.example.data.CatalogEpoch::afterReset),
+                        remoteComics = storage.filterRemoteComics(user.uid, cachedComics.filter(com.example.data.CatalogEpoch::afterReset)),
                         isPartialRemoteWindow = cachedComics.size >= 100
                     )
                     if (initialMerged != _comics.value) {
@@ -850,13 +842,11 @@ class QuadrinheiroViewModel(
                 }
 
                 // 2. Busca imediata da primeira página do servidor e mescla no estado local
-                val firstPage = runCatching {
-                    repo.fetchComicsPage(user.uid, pageSize = 50L, startAfterDoc = null, preferCache = false).getOrNull()
-                }.getOrNull()
-                if (firstPage != null && !isCurrentSessionGuest() && activeCloudUid() == user.uid) {
+                val firstPage = repo.fetchComicsPage(user.uid, pageSize = 50L, preferCache = false).getOrNull()
+                if (firstPage != null && isCurrent(session) && activeCloudUid() == user.uid) {
                     lastComicsPageSnapshot = firstPage.lastSnapshot
                     _hasMoreCloudComics.value = firstPage.hasMore
-                    val pageComics = firstPage.items.filter(com.example.data.CatalogEpoch::afterReset)
+                    val pageComics = storage.filterRemoteComics(user.uid, firstPage.items.filter(com.example.data.CatalogEpoch::afterReset))
                     if (pageComics.isNotEmpty()) {
                         PortugueseComicTranslator.seedPersistedTranslations(
                             pageComics,
@@ -871,32 +861,19 @@ class QuadrinheiroViewModel(
                             _comics.value = mergedFirstPage
                             persistAll(user.uid)
                         }
-                        if (dirtyFromFirstPage.isNotEmpty()) {
-                            val batchSig = dirtyFromFirstPage.joinToString(",") { "${it.id}:${it.updatedAt}" }
-                            if (batchSig != lastPushedDirtyBatchSignature) {
-                                lastPushedDirtyBatchSignature = batchSig
-                                runCatching {
-                                    repo.syncDirtyComicsBatch(user.uid, dirtyFromFirstPage)
-                                }.onSuccess { syncedIds ->
-                                    markComicsCleanInMemoryAndStorage(syncedIds)
-                                    _lastSyncError.value = null
-                                }.onFailure { err ->
-                                    lastPushedDirtyBatchSignature = ""
-                                    _lastSyncError.value = err.message ?: "Sincronização pendente"
-                                }
-                            }
-                        }
+                        if (dirtyFromFirstPage.isNotEmpty()) QuadrinheiroSyncWorker.enqueueDirtySync(appContext, user.uid)
                     }
                 }
+                if (!isCurrent(session)) return@launch
                 _isInitialBootAndSyncReady.value = true
 
                 // 3. Listener em tempo real com limite para os 100 quadrinhos mais recentes
                 repo.observeUserComics(user.uid, limit = 100L)
                     .catch { }
                     .collectLatest { incomingComics ->
-                        val remoteComics = incomingComics.filter(com.example.data.CatalogEpoch::afterReset)
+                        val remoteComics = storage.filterRemoteComics(user.uid, incomingComics.filter(com.example.data.CatalogEpoch::afterReset))
                         try {
-                            if (isCurrentSessionGuest() || activeCloudUid() != user.uid) return@collectLatest
+                            if (!isCurrent(session) || activeCloudUid() != user.uid) return@collectLatest
                             if (remoteComics.isNotEmpty()) {
                                 PortugueseComicTranslator.seedPersistedTranslations(
                                     remoteComics,
@@ -911,33 +888,7 @@ class QuadrinheiroViewModel(
                                     _comics.value = mergedList
                                     persistAll(user.uid)
                                 }
-                                if (dirtyWinners.isNotEmpty()) {
-                                    val batchSig = dirtyWinners.joinToString(",") { "${it.id}:${it.updatedAt}" }
-                                    if (batchSig != lastPushedDirtyBatchSignature) {
-                                        lastPushedDirtyBatchSignature = batchSig
-                                        runCatching {
-                                            repo.syncDirtyComicsBatch(user.uid, dirtyWinners)
-                                        }.onSuccess { syncedIds ->
-                                            markComicsCleanInMemoryAndStorage(syncedIds)
-                                        }.onFailure {
-                                            lastPushedDirtyBatchSignature = ""
-                                        }
-                                    }
-                                }
-                            } else if (_comics.value.isNotEmpty()) {
-                                val dirtyOnly = _comics.value.filter { it.isDirty }
-                                val batchToPush = dirtyOnly.ifEmpty { _comics.value }
-                                val batchSig = "initial:" + batchToPush.joinToString(",") { "${it.id}:${it.updatedAt}" }
-                                if (batchSig != lastPushedDirtyBatchSignature) {
-                                    lastPushedDirtyBatchSignature = batchSig
-                                    runCatching {
-                                        repo.syncAllComicsBatch(user.uid, batchToPush)
-                                    }.onSuccess { syncedIds ->
-                                        markComicsCleanInMemoryAndStorage(syncedIds)
-                                    }.onFailure {
-                                        lastPushedDirtyBatchSignature = ""
-                                    }
-                                }
+                                if (dirtyWinners.isNotEmpty()) QuadrinheiroSyncWorker.enqueueDirtySync(appContext, user.uid)
                             }
                         } catch (e: kotlinx.coroutines.CancellationException) {
                             throw e
@@ -959,34 +910,40 @@ class QuadrinheiroViewModel(
         val uid = activeCloudUid() ?: return
         val repo = cloudRepo ?: return
         if (isCurrentSessionGuest() || _isLoadingMoreComics.value || !_hasMoreCloudComics.value) return
+        val session = captureSession()
+        val cursor = lastComicsPageSnapshot ?: return
 
-        viewModelScope.launch(Dispatchers.IO) {
-            _isLoadingMoreComics.value = true
+        _isLoadingMoreComics.value = true
+        libraryPageJob = viewModelScope.launch {
             try {
-                val result = repo.fetchComicsPage(
-                    userId = uid,
-                    pageSize = 20L,
-                    startAfterDoc = lastComicsPageSnapshot,
-                    preferCache = false
-                ).getOrNull()
+                val result = withContext(Dispatchers.IO) {
+                    repo.fetchComicsPage(uid, pageSize = 20L, startAfterDoc = cursor, preferCache = false).getOrThrow()
+                }
+                if (!isCurrent(session) || activeCloudUid() != uid || lastComicsPageSnapshot !== cursor) return@launch
 
-                if (result != null) {
                     lastComicsPageSnapshot = result.lastSnapshot
                     _hasMoreCloudComics.value = result.hasMore
                     if (result.items.isNotEmpty()) {
                         val (merged, _) = QuadrinheiroCloudRepository.mergeLocalAndRemoteComics(
                             localComics = _comics.value,
-                            remoteComics = result.items.filter(com.example.data.CatalogEpoch::afterReset),
+                            remoteComics = storage.filterRemoteComics(uid, result.items.filter(com.example.data.CatalogEpoch::afterReset)),
                             isPartialRemoteWindow = true
                         )
                         if (merged != _comics.value) {
                             _comics.value = merged
-                            storage.saveState(merged, _profile.value, _appSettings.value, uid)
+                            persistAll(uid)
+                            triggerRecommendationRefreshIfNeeded()
                         }
                     }
-                }
+            } catch (cancel: kotlinx.coroutines.CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                if (isCurrent(session)) showNotice("Não foi possível carregar mais edições. Tente novamente.")
             } finally {
-                _isLoadingMoreComics.value = false
+                if (isCurrent(session) && libraryPageJob === coroutineContext[Job]) {
+                    _isLoadingMoreComics.value = false
+                    libraryPageJob = null
+                }
             }
         }
     }
@@ -996,7 +953,9 @@ class QuadrinheiroViewModel(
         val tPt = translated.titlePtBr.trim().ifBlank { translated.title.trim() }
         if (sPt.isEmpty() && tPt.isEmpty()) return
 
-        viewModelScope.launch(Dispatchers.IO) {
+        val session = captureSession()
+        viewModelScope.launch {
+            if (!isCurrent(session)) return@launch
             // 1. Atualiza o cache em memória do MultiApiSearchEngine e a lista atual de resultados
             searchEngine.updateCachedComicTranslation(translated)
             val currentRemote = _remoteResults.value
@@ -1028,7 +987,6 @@ class QuadrinheiroViewModel(
 
             // 2. Verifica se o quadrinho pertence à estante do usuário
             var matchedShelfComic: ComicEntry? = null
-            val nowMs = System.currentTimeMillis()
             val currentShelf = _comics.value
             val nextShelf = currentShelf.map { c ->
                 val isSame = (translated.id.isNotBlank() && c.id == translated.id) ||
@@ -1039,7 +997,7 @@ class QuadrinheiroViewModel(
                         titlePtBr = tPt.ifBlank { c.titlePtBr },
                         synopsis = sPt.ifBlank { c.synopsis },
                         synopsisPtBr = sPt.ifBlank { c.synopsisPtBr },
-                        updatedAt = nowMs,
+                        updatedAt = storage.nextComicRevision(c.updatedAt),
                         isDirty = true
                     ).also { matchedShelfComic = it }
                 } else {
@@ -1049,17 +1007,7 @@ class QuadrinheiroViewModel(
             val updatedShelfItem = matchedShelfComic
             if (updatedShelfItem != null) {
                 _comics.value = nextShelf
-                persistAll()
-                val uid = activeCloudUid()
-                val repo = cloudRepo
-                if (uid != null && repo != null) {
-                    runCatching { repo.saveComic(uid, updatedShelfItem) }.onSuccess {
-                        markComicsCleanInMemoryAndStorage(
-                            setOf(updatedShelfItem.id, updatedShelfItem.externalId),
-                            nowMs
-                        )
-                    }
-                }
+                persistComicsNow(session.owner)
             } else {
                 // Item é apenas de busca/Explorar: atualiza somente o arquivo de cache de traduções (em cacheDir),
                 // sem fazer parse nem regravar o estado da conta em SharedPreferences.
@@ -1095,8 +1043,8 @@ class QuadrinheiroViewModel(
     }
     private fun activeOwnerUid(): String {
         if (isCurrentSessionGuest()) return "guest_local"
-        return _cloudUser.value?.uid
-            ?: _currentUserProfile.value?.takeIf { !it.isGuest }?.uid
+        return _currentUserProfile.value?.takeIf { !it.isGuest }?.uid
+            ?: activeCloudUid()
             ?: "local_default"
     }
 
@@ -1148,7 +1096,7 @@ class QuadrinheiroViewModel(
         wasGuestBefore: Boolean = false
     ) {
         val startedFromSettingsModal = _showAuthModalFromSettings.value
-        authSessionGeneration++
+        advanceSession()
         _isLoggingOut.value = false
         handleCheckJob?.cancel()
         cloudProfileJob?.cancel()
@@ -1232,6 +1180,7 @@ class QuadrinheiroViewModel(
             startSessionEntryTransition()
         }
 
+        _cloudUser.value = cloudRepo?.currentAuthUser()?.takeIf { it.uid == userProfile.uid }
         resetUsernameVerification(cancelPendingJob = true)
         persistAll(userProfile.uid, sessionChanged = true)
         com.example.data.RecommendationCandidateRetriever.clearForAccountSwitch()
@@ -1240,19 +1189,7 @@ class QuadrinheiroViewModel(
             hydrateRecommendationsForActiveAccountAsync()
         }
 
-        if (userProfile.provider == "google") {
-            val cloudAuthUser = CloudAuthUser(
-                uid = userProfile.uid,
-                displayName = resolvedSessionProfile.displayName,
-                email = resolvedSessionProfile.email,
-                photoUrl = resolvedSessionProfile.photoUrl
-            )
-            _cloudUser.value = cloudAuthUser
-            startOrStopCloudListeners(cloudAuthUser)
-        } else {
-            _cloudUser.value = null
-            startOrStopCloudListeners(null)
-        }
+        startOrStopCloudListeners(_cloudUser.value)
     }
 
     fun loginWithEmail(email: String, pass: String) {
@@ -1328,6 +1265,7 @@ class QuadrinheiroViewModel(
     }
 
     fun enterAsGuest() {
+        advanceSession()
         handleCheckJob?.cancel()
         cloudProfileJob?.cancel()
         cloudComicsJob?.cancel()
@@ -1337,9 +1275,7 @@ class QuadrinheiroViewModel(
         // Garante que nenhuma sessão Google anterior continue ativa em memória durante o Modo Convidado
         _cloudUser.value = null
         startOrStopCloudListeners(null)
-        viewModelScope.launch(Dispatchers.IO) {
-            runCatching { cloudRepo?.signOut(appContext) }
-        }
+        viewModelScope.launch { cloudRepo?.signOut() }
 
         val guestProfile = authManager.continueAsGuest("Leitor Convidado")
         _currentUserProfile.value = guestProfile
@@ -1388,7 +1324,8 @@ class QuadrinheiroViewModel(
     }
 
     fun logout(activityContext: Context? = null) {
-        val logoutGeneration = ++authSessionGeneration
+        advanceSession()
+        val logoutGeneration = authSessionGeneration
         _isLoggingOut.value = true
         handleCheckJob?.cancel()
         cloudProfileJob?.cancel()
@@ -1404,7 +1341,6 @@ class QuadrinheiroViewModel(
         } else {
             _cloudUser.value?.uid ?: _currentUserProfile.value?.takeIf { !it.isGuest }?.uid
         }
-        val outgoingCloudUid = if (wasGuestLogout) null else _cloudUser.value?.uid
         val comicsSnapshot = _comics.value
         val profileSnapshot = _profile.value.copy(
             activeReadingComicId = _activeReadingComicId.value?.takeIf { it.isNotBlank() }
@@ -1417,7 +1353,7 @@ class QuadrinheiroViewModel(
         // Persiste de forma SÍNCRONA no SafeStorage antes de limpar a sessão para que um re-login imediato nunca leia estado desatualizado
         if (!outgoingUid.isNullOrBlank()) {
             runCatching {
-                storage.saveState(comicsSnapshot, profileSnapshot, settingsSnapshot, outgoingUid)
+                storage.saveState(comicsSnapshot, profileSnapshot, settingsSnapshot, outgoingUid, preserveNewerComics = true)
                 storage.saveShowcase(outgoingUid, settingsSnapshot)
             }
         }
@@ -1442,37 +1378,18 @@ class QuadrinheiroViewModel(
         _isLoggingOut.value = false
         showNotice("Sessão encerrada com segurança")
 
-        // Envia eventuais pendências da conta anterior para a nuvem e encerra o provedor apenas se nenhuma nova sessão iniciou
-        viewModelScope.launch(Dispatchers.IO) {
-            val repo = cloudRepo
-            if (outgoingCloudUid != null && repo != null) {
-                kotlinx.coroutines.withTimeoutOrNull(2500L) {
-                    runCatching {
-                        repo.saveUserProfile(outgoingCloudUid, profileSnapshot, settingsSnapshot, strictHandleReservation = false)
-                    }
-                    val dirtyComics = comicsSnapshot.filter { it.isDirty }
-                    if (dirtyComics.isNotEmpty()) {
-                        runCatching {
-                            val synced = repo.syncDirtyComicsBatch(outgoingCloudUid, dirtyComics)
-                            storage.markComicsSynced(synced, System.currentTimeMillis(), outgoingCloudUid)
-                        }
-                    }
-                }
-            }
-            if (authSessionGeneration == logoutGeneration) {
-                runCatching {
-                    authManager.signOut(activityContext)
-                }
-            }
+        // Alterações pendentes permanecem no namespace capturado e voltam à fila no próximo login.
+        viewModelScope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+            if (authSessionGeneration == logoutGeneration) authManager.signOut(activityContext)
         }
     }
-
     fun trySilentGoogleSignIn(activityContext: Context) {
         val repo = cloudRepo ?: return
         if (_cloudUser.value != null || storage.isGuestMode()) return
+        val session = captureSession()
         viewModelScope.launch {
             repo.trySilentGoogleSignIn(activityContext).onSuccess { user ->
-                if (user != null) {
+                if (user != null && isCurrent(session) && user.uid == session.owner) {
                     _cloudUser.value = user
                 }
             }
@@ -1488,41 +1405,29 @@ class QuadrinheiroViewModel(
     }
 
     fun syncNowWithCloud() {
-        val repo = cloudRepo ?: return
-        val user = _cloudUser.value ?: run {
+        val uid = activeCloudUid() ?: run {
             if (_currentUserProfile.value?.provider == "email") {
                 showNotice("Acervo salvo no dispositivo. Conecte o Google para sincronizar entre aparelhos.")
             }
             return
         }
-        if (_isSyncingCloud.value) return
-        viewModelScope.launch(Dispatchers.IO) {
-            _isSyncingCloud.value = true
-            val dirtyComics = _comics.value.filter { it.isDirty }
-            runCatching {
-                val snapshot = _profile.value
-                repo.saveUserProfile(user.uid, snapshot, _appSettings.value, strictHandleReservation = false)
-                markProfileCleanInMemoryAndStorage(snapshot.updatedAt, user.uid)
-                val syncedIds = if (dirtyComics.isNotEmpty()) {
-                    repo.syncDirtyComicsBatch(user.uid, _comics.value)
-                } else {
-                    repo.syncAllComicsBatch(user.uid, _comics.value)
-                }
-                markComicsCleanInMemoryAndStorage(syncedIds)
-            }.onSuccess {
-                val countMsg = if (dirtyComics.isNotEmpty()) {
-                    "${dirtyComics.size} alterações pendentes sincronizadas"
-                } else {
-                    "${_comics.value.size} obras sincronizadas"
-                }
-                showNotice("Conta sincronizada na nuvem ($countMsg)")
-            }.onFailure {
-                showNotice("Falha ao sincronizar com a nuvem")
-            }
-            _isSyncingCloud.value = false
+        val revision = storage.nextComicRevision(_profile.value.updatedAt)
+        _profile.value = _profile.value.copy(updatedAt = revision, isDirty = true)
+        _comics.value = _comics.value.map { comic ->
+            if (comic.isDirty) comic else comic.copy(updatedAt = storage.nextComicRevision(comic.updatedAt), isDirty = true)
         }
+        persistComicsNow(uid)
+        showNotice("Sincronização solicitada")
     }
 
+    private fun persistComicsNow(owner: String, deletions: Map<String, Long> = emptyMap(), clearRevision: Long? = null) {
+        persistJob?.cancel()
+        persistRevision.incrementAndGet()
+        storage.saveState(_comics.value, _profile.value, _appSettings.value, owner, deletions, clearRevision, preserveNewerComics = true)
+        com.example.reading.ReadingLiveActivity.refreshAsync(appContext)
+        QuadrinheiroWidgetsSync.refreshAllWidgetsAsync(appContext)
+        if (owner != "guest_local") QuadrinheiroSyncWorker.enqueueDirtySync(appContext, owner)
+    }
     @Synchronized
     private fun prefetchCovers(items: List<ComicEntry>) {
         if (coverPrefetchStopped) return
@@ -1565,28 +1470,20 @@ class QuadrinheiroViewModel(
     private fun persistAll(ownerUid: String? = null, sessionChanged: Boolean = false) {
         // PERSIST_SNAPSHOT_V13: bind the data snapshot to its owner before the debounce.
         val resolvedUid = ownerUid ?: activeOwnerUid()
+        val session = captureSession()
+        val revision = persistRevision.incrementAndGet()
         val comicsSnapshot = _comics.value
         val profileSnapshot = _profile.value
         val settingsSnapshot = _appSettings.value
         persistJob?.cancel()
         persistJob = viewModelScope.launch(Dispatchers.IO) {
             if (!sessionChanged) delay(80)
-            storage.saveState(comicsSnapshot, profileSnapshot, settingsSnapshot, resolvedUid)
+            fun canCommit() = revision == persistRevision.get() && isCurrent(session)
+            storage.saveState(comicsSnapshot, profileSnapshot, settingsSnapshot, resolvedUid, preserveNewerComics = true, canCommit = ::canCommit)
+            if (!canCommit()) return@launch
             com.example.reading.ReadingLiveActivity.refreshAsync(appContext)
             if (sessionChanged) QuadrinheiroWidgetsSync.refreshSessionWidgetsAsync(appContext)
             else QuadrinheiroWidgetsSync.refreshAllWidgetsAsync(appContext)
-        }
-    }
-
-    private fun persistAllImmediateAsync(ownerUid: String? = null) {
-        val resolvedUid = ownerUid ?: activeOwnerUid()
-        val comicsSnapshot = _comics.value
-        val profileSnapshot = _profile.value
-        val settingsSnapshot = _appSettings.value
-        viewModelScope.launch(Dispatchers.IO) {
-            storage.saveState(comicsSnapshot, profileSnapshot, settingsSnapshot, resolvedUid)
-            com.example.reading.ReadingLiveActivity.refreshAsync(appContext)
-            QuadrinheiroWidgetsSync.refreshAllWidgetsAsync(appContext)
         }
     }
 
@@ -1766,7 +1663,6 @@ class QuadrinheiroViewModel(
         }
         val currentHandle = _profile.value.handle
         val norm = UsernameValidator.normalizeHandleKey(currentHandle)
-        baselineHandleKey = norm
         _usernameVerification.value = UsernameVerificationState(
             inputHandle = UsernameValidator.formatDisplayHandle(currentHandle),
             normalizedHandle = norm,
@@ -1779,216 +1675,169 @@ class QuadrinheiroViewModel(
         handleCheckJob?.cancel()
         val key = UsernameValidator.normalizeHandleKey(rawInput)
         val formatted = UsernameValidator.formatDisplayHandle(rawInput)
-        val activeUid = activeOwnerUid()
-        val currentSavedKey = UsernameValidator.normalizeHandleKey(_profile.value.handle)
-
-        // Se o usuário não alterou ou digitou novamente o mesmo @usuario que já estava salvo,
-        // mantém o campo normal (IDLE) sem disparar ou exibir aviso de verificação.
-        if (key == baselineHandleKey) {
-            if (currentSavedKey != baselineHandleKey && UsernameValidator.isValidHandleKey(key)) {
-                val nowMs = System.currentTimeMillis()
-                val restoredProfile = _profile.value.copy(
-                    handle = formatted,
-                    updatedAt = nowMs,
-                    isDirty = true
-                )
-                _profile.value = restoredProfile
-                viewModelScope.launch(Dispatchers.IO) {
-                    storage.reserveLocalHandle(key, activeUid, previousKey = currentSavedKey)
-                    storage.saveState(_comics.value, restoredProfile, _appSettings.value, activeUid)
-                    val repo = cloudRepo
-                    val cloudUid = activeCloudUid()
-                    if (repo != null && cloudUid != null && repo.currentAuthUser()?.uid == cloudUid) {
-                        kotlinx.coroutines.withTimeoutOrNull(3500L) {
-                            runCatching { repo.saveUserProfile(cloudUid, restoredProfile, _appSettings.value, strictHandleReservation = true) }.onSuccess {
-                                markProfileCleanInMemoryAndStorage(nowMs, cloudUid!!)
-                            }
-                        }
-                    }
-                }
-            }
-            _usernameVerification.value = UsernameVerificationState(
-                inputHandle = formatted,
-                normalizedHandle = key,
-                status = UsernameAvailabilityStatus.IDLE,
-                message = ""
-            )
+        val session = captureSession()
+        fun result(status: UsernameAvailabilityStatus, message: String = "") =
+            UsernameVerificationState(formatted, key, status, message)
+        if (key == UsernameValidator.normalizeHandleKey(_profile.value.handle) ||
+            (key.isEmpty() && isCurrentSessionGuest())) {
+            _usernameVerification.value = result(UsernameAvailabilityStatus.IDLE)
             return
         }
-
-        val validationError = UsernameValidator.validateHandle(rawInput, isGuest = isCurrentSessionGuest())
-        if (validationError != null) {
-            _usernameVerification.value = UsernameVerificationState(
-                inputHandle = formatted,
-                normalizedHandle = key,
-                status = UsernameAvailabilityStatus.INVALID,
-                message = validationError
-            )
+        if (isCurrentSessionGuest()) {
+            _usernameVerification.value = result(UsernameAvailabilityStatus.UNAVAILABLE, "Entre para mudar seu identificador")
             return
         }
-
-        val previousHandle = _profile.value.handle
-        val previousKey = currentSavedKey
-        _usernameVerification.value = UsernameVerificationState(
-            inputHandle = formatted,
-            normalizedHandle = key,
-            status = UsernameAvailabilityStatus.CHECKING,
-            message = "Verificando disponibilidade de $formatted..."
-        )
-
-        handleCheckJob = viewModelScope.launch(Dispatchers.IO) {
+        UsernameValidator.validateHandle(rawInput)?.let {
+            _usernameVerification.value = result(UsernameAvailabilityStatus.INVALID, it)
+            return
+        }
+        _usernameVerification.value = result(UsernameAvailabilityStatus.CHECKING, "Verificando disponibilidade de $formatted…")
+        val remoteUid = activeCloudUid()
+        val repo = cloudRepo
+        val localAccount = session.owner.startsWith("email_") && remoteUid == null
+        handleCheckJob = viewModelScope.launch {
             delay(180)
-            // 1. Verifica registro local de handles em background (sem travar a digitação)
-            val localOwner = storage.getLocalHandleOwner(key)
-            if (localOwner != null && localOwner != activeUid) {
-                _usernameVerification.value = UsernameVerificationState(
-                    inputHandle = formatted,
-                    normalizedHandle = key,
-                    status = UsernameAvailabilityStatus.TAKEN,
-                    message = "Indisponível: $formatted já está em uso por outro leitor"
-                )
-                return@launch
-            }
-
-            // 2. Reserva e salva localmente em background imediatamente após o debounce
-            val nowMs = System.currentTimeMillis()
-            storage.reserveLocalHandle(key, activeUid, previousKey = previousKey)
-            val updatedProfile = _profile.value.copy(
-                handle = formatted,
-                updatedAt = nowMs,
-                isDirty = true
-            )
-            _profile.value = updatedProfile
-            storage.saveState(_comics.value, updatedProfile, _appSettings.value, activeUid)
-
-            // 3. Verifica disponibilidade na nuvem com timeout curto (nunca trava em "Verificando")
-            val repo = cloudRepo
-            val cloudUid = activeCloudUid()
-            val hasCloudAuth = repo != null && cloudUid != null && repo.currentAuthUser()?.uid == cloudUid
-            val verification = if (hasCloudAuth) {
-                kotlinx.coroutines.withTimeoutOrNull(1500L) {
-                    repo!!.checkUsernameAvailability(formatted, cloudUid!!)
-                } ?: UsernameVerificationState(
-                    inputHandle = formatted,
-                    normalizedHandle = key,
-                    status = UsernameAvailabilityStatus.AVAILABLE_OWNED,
-                    message = "Disponível e salvo na sua conta ($formatted)"
-                )
-            } else {
-                UsernameVerificationState(
-                    inputHandle = formatted,
-                    normalizedHandle = key,
-                    status = UsernameAvailabilityStatus.AVAILABLE_OWNED,
-                    message = "Disponível e salvo na sua conta ($formatted)"
-                )
-            }
-
-            if (verification.isNegative) {
-                storage.reserveLocalHandle(previousKey, activeUid, previousKey = key)
-                val reverted = _profile.value.copy(handle = previousHandle, updatedAt = System.currentTimeMillis())
-                _profile.value = reverted
-                storage.saveState(_comics.value, reverted, _appSettings.value, activeUid)
-                _usernameVerification.value = verification
-                return@launch
-            }
-
-            // 4. Conclui a verificação visual imediatamente como Disponível!
-            _usernameVerification.value = UsernameVerificationState(
-                inputHandle = formatted,
-                normalizedHandle = key,
-                status = UsernameAvailabilityStatus.AVAILABLE_OWNED,
-                message = "Disponível e salvo na sua conta ($formatted)"
-            )
-
-            // 5. Sincroniza com o Firestore em background sem prender o estado "Verificando"
-            if (hasCloudAuth) {
-                viewModelScope.launch(Dispatchers.IO) {
-                    val result = kotlinx.coroutines.withTimeoutOrNull(3500L) {
-                        runCatching {
-                            repo!!.saveUserProfile(cloudUid!!, updatedProfile, _appSettings.value, strictHandleReservation = true)
-                        }
-                    }
-                    if (result != null) {
-                        result.onSuccess {
-                            markProfileCleanInMemoryAndStorage(nowMs, cloudUid!!)
-                        }.onFailure { err ->
-                            val msg = err.message.orEmpty()
-                            if (msg.contains("PERMISSION_DENIED", ignoreCase = true)) {
-                                storage.reserveLocalHandle(previousKey, activeUid, previousKey = key)
-                                val reverted = _profile.value.copy(handle = previousHandle, updatedAt = System.currentTimeMillis())
-                                _profile.value = reverted
-                                storage.saveState(_comics.value, reverted, _appSettings.value, activeUid)
-                                _usernameVerification.value = UsernameVerificationState(
-                                    inputHandle = formatted,
-                                    normalizedHandle = key,
-                                    status = UsernameAvailabilityStatus.TAKEN,
-                                    message = "Indisponível: $formatted já está em uso por outro leitor"
-                                )
-                            } else {
-                                QuadrinheiroSyncWorker.enqueueDirtySync(appContext)
-                            }
-                        }
-                    } else {
-                        QuadrinheiroSyncWorker.enqueueDirtySync(appContext)
-                    }
+            val verification = withContext(Dispatchers.IO) {
+                val localOwner = storage.getLocalHandleOwner(key)
+                when {
+                    localOwner != null && localOwner != session.owner ->
+                        result(UsernameAvailabilityStatus.TAKEN, "$formatted já está em uso por outro leitor")
+                    remoteUid != null && repo != null && repo.currentAuthUser()?.uid == remoteUid ->
+                        repo.checkUsernameAvailability(formatted, remoteUid)
+                    localAccount -> result(UsernameAvailabilityStatus.AVAILABLE_NEW, "$formatted disponível")
+                    else -> result(UsernameAvailabilityStatus.UNAVAILABLE, "Não foi possível verificar agora")
                 }
+            }
+            if (isCurrent(session) && _usernameVerification.value.normalizedHandle == key) {
+                _usernameVerification.value = verification
             }
         }
     }
 
-    fun updateProfile(transform: (ReaderProfile) -> ReaderProfile) {
-        val nowMs = System.currentTimeMillis()
-        val candidate = transform(_profile.value)
-        val candidateKey = UsernameValidator.normalizeHandleKey(candidate.handle)
-        val activeUid = activeOwnerUid()
-        val currentKey = UsernameValidator.normalizeHandleKey(_profile.value.handle)
+    private var profileDraftSaving: SessionStamp? = null
 
-        // Se o handle mudou via updateProfile, verifica unicidade antes de aplicar
-        if (candidateKey != currentKey) {
-            onHandleInputChanged(candidate.handle)
-            val withoutHandleChange = candidate.copy(
-                handle = _profile.value.handle,
-                updatedAt = nowMs,
-                isDirty = true
-            )
-            if (withoutHandleChange != _profile.value.copy(updatedAt = nowMs, isDirty = true)) {
-                _profile.value = withoutHandleChange
-                persistAll(activeUid)
+    suspend fun commitProfileDraft(draft: ReaderProfile, banner: String): Boolean =
+        viewModelScope.async { saveProfileDraft(draft, banner) }.await()
+
+    private suspend fun saveProfileDraft(draft: ReaderProfile, banner: String): Boolean {
+        val session = captureSession()
+        if (profileDraftSaving == session) return false
+        val previous = _profile.value
+        val previousBanner = _appSettings.value.profileBannerUrl
+        val previousKey = UsernameValidator.normalizeHandleKey(previous.handle)
+        val guest = isCurrentSessionGuest()
+        // The guest presentation hides its handle. Saving a preference must
+        // neither rename the guest nor reserve a public name on this device.
+        val nextHandle = if (guest && UsernameValidator.normalizeHandleKey(draft.handle).isEmpty()) {
+            previous.handle
+        } else UsernameValidator.formatDisplayHandle(draft.handle)
+        val nextKey = UsernameValidator.normalizeHandleKey(nextHandle)
+        val remoteUid = activeCloudUid()
+        val repo = cloudRepo
+        fun reject(status: UsernameAvailabilityStatus, message: String): Boolean {
+            if (isCurrent(session)) _usernameVerification.value = UsernameVerificationState(nextHandle, nextKey, status, message)
+            return false
+        }
+        if (draft.name.isBlank()) return false
+        if (nextKey != previousKey) {
+            if (guest) return reject(UsernameAvailabilityStatus.UNAVAILABLE, "Entre para mudar seu identificador")
+            UsernameValidator.validateHandle(draft.handle, isGuest = guest)?.let {
+                return reject(UsernameAvailabilityStatus.INVALID, it)
             }
-            return
+            if (storage.getLocalHandleOwner(nextKey)?.let { it != session.owner } == true) {
+                return reject(UsernameAvailabilityStatus.TAKEN, "$nextHandle já está em uso por outro leitor")
+            }
+        }
+        if (!guest && remoteUid == null && !session.owner.startsWith("email_")) {
+            return reject(UsernameAvailabilityStatus.SAVE_FAILED, "Entre novamente para salvar seu perfil")
         }
 
-        val next = candidate.copy(
-            handle = UsernameValidator.formatDisplayHandle(candidate.handle),
-            updatedAt = nowMs,
-            isDirty = true
+        profileDraftSaving = session
+        val revision = maxOf(System.currentTimeMillis(), previous.updatedAt + 1)
+        fun applyFields(base: ReaderProfile) = base.copy(
+            name = draft.name.trim(), handle = nextHandle, bio = draft.bio, avatarUrl = draft.avatarUrl,
+            avatarPreset = draft.avatarPreset, favoriteUniverse = draft.favoriteUniverse,
+            yearlyGoal = draft.yearlyGoal, dailyPagesGoal = draft.dailyPagesGoal,
+            showGoalOnHome = draft.showGoalOnHome, updatedAt = revision, isDirty = false
         )
+        fun applyBanner(base: AppSettings) = if (base.profileBannerUrl == banner) base else base.copy(
+            profileBannerUrl = banner,
+            settingsUpdatedAt = maxOf(revision, base.settingsUpdatedAt + 1),
+            profileShowcaseUpdatedAt = maxOf(revision, base.profileShowcaseUpdatedAt + 1)
+        )
+        return try {
+            if (applyFields(previous).copy(updatedAt = previous.updatedAt, isDirty = previous.isDirty) == previous &&
+                banner == _appSettings.value.profileBannerUrl) return true
+            if (remoteUid != null) {
+                check(repo != null && repo.currentAuthUser()?.uid == remoteUid)
+                cloudProfileSaveJob?.cancel()
+                repo.commitProfileDraft(remoteUid, applyFields(previous), applyBanner(_appSettings.value)) { isCurrent(session) }
+            }
+            if (!isCurrent(session)) return false
+            if (nextKey != previousKey && !storage.reserveLocalHandle(nextKey, session.owner, previousKey) && remoteUid == null) {
+                return reject(UsernameAvailabilityStatus.TAKEN, "$nextHandle já está em uso por outro leitor")
+            }
+            val current = _profile.value
+            _appSettings.value = applyBanner(_appSettings.value)
+            _profile.value = applyFields(current).copy(
+                updatedAt = maxOf(current.updatedAt, revision),
+                isDirty = current.isDirty && current.updatedAt > revision
+            )
+            publishAuthProfile(_profile.value)
+            persistJob?.cancel()
+            persistRevision.incrementAndGet()
+            storage.saveState(_comics.value, _profile.value, _appSettings.value, session.owner, preserveNewerComics = true)
+            if (banner != previousBanner) storage.saveShowcase(session.owner, _appSettings.value)
+            QuadrinheiroWidgetsSync.refreshAllWidgetsAsync(appContext)
+            resetUsernameVerification(cancelPendingJob = true)
+            if (previous.favoriteUniverse != draft.favoriteUniverse) triggerRecommendationRefreshIfNeeded()
+            showNotice("Perfil salvo")
+            true
+        } catch (cancel: kotlinx.coroutines.CancellationException) {
+            throw cancel
+        } catch (error: Exception) {
+            if (generateSequence<Throwable>(error) { it.cause }.any { it is QuadrinheiroCloudRepository.UsernameAlreadyReserved }) {
+                reject(UsernameAvailabilityStatus.TAKEN, "$nextHandle já está em uso por outro leitor")
+            } else {
+                reject(UsernameAvailabilityStatus.SAVE_FAILED, "Não foi possível salvar o perfil. Tente novamente.")
+            }
+        } finally {
+            if (profileDraftSaving == session) profileDraftSaving = null
+        }
+    }
+
+    private fun publishAuthProfile(profile: ReaderProfile) {
+        val current = _currentUserProfile.value?.takeUnless { it.isGuest } ?: return
+        val next = current.copy(
+            displayName = profile.name.ifBlank { current.displayName },
+            photoUrl = profile.avatarUrl.ifBlank { current.photoUrl.orEmpty() }.ifBlank { null }
+        )
+        if (next != current) {
+            _currentUserProfile.value = next
+            storage.saveAuthSession(next)
+        }
+    }
+
+    fun updateProfile(transform: (ReaderProfile) -> ReaderProfile) {
+        val previous = _profile.value
+        val candidate = transform(previous).copy(handle = previous.handle)
+        if (candidate == previous) return
+        val nowMs = maxOf(System.currentTimeMillis(), previous.updatedAt + 1)
+        val next = candidate.copy(updatedAt = nowMs, isDirty = true)
         _profile.value = next
         if (next.activeReadingComicId.isNotBlank() && _activeReadingComicId.value != next.activeReadingComicId) {
             _activeReadingComicId.value = next.activeReadingComicId
             savedStateHandle["activeReadingComicId"] = next.activeReadingComicId
         }
-        val curSession = _currentUserProfile.value
-        if (curSession != null && !curSession.isGuest) {
-            val updatedSession = curSession.copy(
-                displayName = next.name.ifBlank { curSession.displayName },
-                photoUrl = next.avatarUrl.ifBlank { curSession.photoUrl.orEmpty() }.ifBlank { null }
-            )
-            if (updatedSession != curSession) {
-                _currentUserProfile.value = updatedSession
-                storage.saveAuthSession(updatedSession)
-            }
-        }
-        persistAll(activeUid)
-        scheduleCloudProfileSave(nowMs)
-        if (candidate.favoriteUniverse != _profile.value.favoriteUniverse) {
-            triggerRecommendationRefreshIfNeeded(forceRefresh = false)
-        }
+        publishAuthProfile(next)
+        persistAll()
+        scheduleCloudProfileSave()
+        if (previous.favoriteUniverse != next.favoriteUniverse) triggerRecommendationRefreshIfNeeded()
     }
 
     fun updateSettings(transform: (AppSettings) -> AppSettings) {
-        val nowMs = System.currentTimeMillis()
         val prevSettings = _appSettings.value
+        val nowMs = maxOf(System.currentTimeMillis(), _profile.value.updatedAt + 1, prevSettings.settingsUpdatedAt + 1)
         val candidateSettings = transform(prevSettings)
         val showcaseChanged = com.example.data.ProfileShowcase.differs(prevSettings, candidateSettings)
         val aiPrefChanged = prevSettings.aiRecommendationsEnabled != candidateSettings.aiRecommendationsEnabled
@@ -2015,7 +1864,12 @@ class QuadrinheiroViewModel(
         )
         _profile.value = nextProfile
         persistAll()
-        scheduleCloudProfileSave(nowMs)
+        scheduleCloudProfileSave()
+        if (prevSettings.searchLanguage != nextSettings.searchLanguage || prevSettings.searchProvider != nextSettings.searchProvider ||
+            prevSettings.hdCovers != nextSettings.hdCovers) {
+            _remoteResults.value = emptyList()
+            triggerOnlineSearchIfNeeded()
+        }
         if (showcaseChanged) {
             triggerRecommendationRefreshIfNeeded(forceRefresh = false)
         } else if (aiPrefChanged) {
@@ -2023,28 +1877,29 @@ class QuadrinheiroViewModel(
         }
     }
 
-    private fun scheduleCloudProfileSave(updatedAtMs: Long) {
+    private fun scheduleCloudProfileSave() {
         cloudProfileSaveJob?.cancel()
         if (isCurrentSessionGuest()) return
+        val session = captureSession()
         val uid = activeCloudUid()
         val repo = cloudRepo
         if (uid != null && repo != null) {
-            cloudProfileSaveJob = viewModelScope.launch(Dispatchers.IO) {
+            cloudProfileSaveJob = viewModelScope.launch {
                 delay(350)
-                if (isCurrentSessionGuest() || repo.currentAuthUser()?.uid != uid) return@launch
+                if (!isCurrent(session) || profileDraftSaving == session || repo.currentAuthUser()?.uid != uid) return@launch
                 val profileSnap = _profile.value
                 val settingsSnap = _appSettings.value
                 val activeKey = UsernameValidator.normalizeHandleKey(profileSnap.handle)
                 if (UsernameValidator.isValidHandleKey(activeKey)) {
                     storage.reserveLocalHandle(activeKey, uid)
                 }
-                val res = kotlinx.coroutines.withTimeoutOrNull(3500L) {
-                    runCatching { repo.saveUserProfile(uid, profileSnap, settingsSnap, strictHandleReservation = false) }
-                }
-                if (res != null && res.isSuccess) {
-                    markProfileCleanInMemoryAndStorage(profileSnap.updatedAt, uid)
-                } else {
-                    QuadrinheiroSyncWorker.enqueueDirtySync(appContext)
+                try {
+                    repo.saveUserProfile(uid, profileSnap, settingsSnap, strictHandleReservation = false)
+                    if (isCurrent(session)) markProfileCleanInMemoryAndStorage(profileSnap.updatedAt, uid)
+                } catch (cancel: kotlinx.coroutines.CancellationException) {
+                    throw cancel
+                } catch (_: Exception) {
+                    if (isCurrent(session)) QuadrinheiroSyncWorker.enqueueDirtySync(appContext, uid)
                 }
             }
         } else {
@@ -2115,7 +1970,7 @@ class QuadrinheiroViewModel(
 
     internal fun searchCatalogForList(query: String): kotlinx.coroutines.flow.Flow<List<ComicEntry>> {
         val settings = _appSettings.value
-        return searchEngine.searchForUser(query, "PT", settings.searchProvider, settings.hdCovers)
+        return searchEngine.searchForUser(query, settings.searchLanguage, settings.searchProvider, settings.hdCovers)
     }
 
     private fun triggerOnlineSearchIfNeeded(immediate: Boolean = false) {
@@ -2132,8 +1987,9 @@ class QuadrinheiroViewModel(
             return
         }
         val s = _appSettings.value
-        val cacheKey = searchEngine.searchCacheKey(q, "PT", s.searchProvider, s.hdCovers)
-        val cached = searchEngine.getCached(cacheKey)
+        val session = captureSession()
+        val cacheKey = searchEngine.searchCacheKey(q, s.searchLanguage, s.searchProvider, s.hdCovers)
+        val cached = searchEngine.getCached(cacheKey, s.hdCovers)
         if (cached != null) {
             _remoteResults.value = cached
             _isSearchingApi.value = false
@@ -2149,18 +2005,19 @@ class QuadrinheiroViewModel(
             searchEngine.searchForUser(
                 query = q,
                 provider = s.searchProvider,
-                searchLanguage = "PT",
+                searchLanguage = s.searchLanguage,
                 hdCovers = s.hdCovers
             ).catch {
-                _searchUnavailable.value = true
+                if (isCurrent(session) && activeSearchTerm == q) _searchUnavailable.value = true
             }.collectLatest { list ->
+                if (!isCurrent(session) || activeSearchTerm != q) return@collectLatest
                 _remoteResults.value = list
                 if (list.isNotEmpty()) {
                     _isSearchingApi.value = false
                     prefetchCovers(list.take(12))
                 }
             }
-            _isSearchingApi.value = false
+            if (isCurrent(session) && activeSearchTerm == q) _isSearchingApi.value = false
         }
     }
 
@@ -2367,14 +2224,13 @@ class QuadrinheiroViewModel(
         val owner = activeOwnerUid()
         val old = _comics.value.firstOrNull { it.id == item.id || (item.externalId.isNotBlank() && it.externalId == item.externalId) } ?: return
         if (old.coverUrl == url) return
-        val updated = old.copy(coverUrl = url, updatedAt = System.currentTimeMillis(), isDirty = true)
+        val updated = old.copy(coverUrl = url, updatedAt = storage.nextComicRevision(old.updatedAt), isDirty = true)
         _comics.value = _comics.value.map { if (it.id == old.id) updated else it }
         _infoModalComic.value?.takeIf { it.id == item.id }?.let { _infoModalComic.value = it.copy(coverUrl = url) }
         if (old.id in _appSettings.value.profileFavoriteComicIds) updateSettings { settings ->
             settings.copy(profileShowcaseDetails = settings.profileShowcaseDetails + ("comic:${old.id}" to com.example.data.ProfileShowcase.comicSnapshot(updated)))
         }
-        persistAll(owner)
-        QuadrinheiroSyncWorker.enqueueDirtySync(appContext)
+        persistComicsNow(owner)
     }
 
     fun saveComic(itemData: ComicEntry) = saveComic(itemData, closePanels = true)
@@ -2460,14 +2316,15 @@ class QuadrinheiroViewModel(
             c.id == entry.id || (c.externalId.isNotBlank() && c.externalId == entry.externalId)
         }
         val previousReview=currentList.getOrNull(idx)
+        val revisedEntry = entry.copy(updatedAt = storage.nextComicRevision(previousReview?.updatedAt ?: 0L))
         if (idx >= 0) {
-            currentList[idx] = entry
+            currentList[idx] = revisedEntry
         } else {
-            currentList.add(0, entry)
+            currentList.add(0, revisedEntry)
         }
         _comics.value = currentList
-        if(previousReview?.rating!=entry.rating || previousReview?.review!=entry.review)com.example.data.CommunityAutoSync.enqueue(storage,activeOwnerUid(),entry)
-        persistAll()
+        if(previousReview?.rating!=entry.rating || previousReview?.review!=entry.review)com.example.data.CommunityAutoSync.enqueue(storage,activeOwnerUid(),revisedEntry)
+        persistComicsNow(activeOwnerUid())
         val currentRecs = _exploreRecommendationState.value.recommendations
         if (currentRecs.isNotEmpty()) {
             val unowned = filterOwnedFromRecommendations(currentRecs, currentList)
@@ -2476,23 +2333,6 @@ class QuadrinheiroViewModel(
             }
         }
         triggerRecommendationRefreshIfNeeded(forceRefresh = false)
-        QuadrinheiroSyncWorker.enqueueDirtySync(appContext)
-
-        val uid = activeCloudUid()
-        val repo = cloudRepo
-        if (uid != null && repo != null) {
-            viewModelScope.launch(Dispatchers.IO) {
-                runCatching { repo.saveComic(uid, entry) }.onSuccess {
-                    markComicsCleanInMemoryAndStorage(setOf(entry.id, entry.externalId), nowMs)
-                }.onFailure {
-                    QuadrinheiroSyncWorker.enqueueDirtySync(appContext)
-                }
-                runCatching { com.example.data.CommunityAutoSync.flush(appContext, uid, storage) }
-            }
-        } else if (!isCurrentSessionGuest()) {
-            QuadrinheiroSyncWorker.enqueueDirtySync(appContext)
-        }
-
         if (closePanels) {
             _selectedComic.value = null
             _infoModalComic.value = null
@@ -2537,17 +2377,10 @@ class QuadrinheiroViewModel(
     fun deleteComicInPlace(id: String) = deleteComic(id, closePanels = false)
 
     private fun deleteComic(id: String, closePanels: Boolean) {
-        val updated = _comics.value.filterNot { it.id == id }
-        _comics.value = updated
-        persistAll()
-        triggerRecommendationRefreshIfNeeded(forceRefresh = false)
-        val uid = activeCloudUid()
-        val repo = cloudRepo
-        if (uid != null && repo != null) {
-            viewModelScope.launch(Dispatchers.IO) {
-                runCatching { repo.deleteComic(uid, id) }
-            }
-        }
+        val removed = _comics.value.firstOrNull { it.id == id } ?: return
+        _comics.value = _comics.value.filterNot { it.id == id }
+        persistComicsNow(activeOwnerUid(), mapOf(id to storage.nextComicRevision(removed.updatedAt)))
+        triggerRecommendationRefreshIfNeeded()
         if (closePanels) {
             _selectedComic.value = null
             _infoModalComic.value = null
@@ -2563,24 +2396,23 @@ class QuadrinheiroViewModel(
         val wasFinishedNow = clamped >= total && comicItem.status != ReadingStatus.READ
         val nextStatus = if (clamped >= total) ReadingStatus.READ else ReadingStatus.READING
         val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
-        val nowMs = System.currentTimeMillis()
         var updatedComic: ComicEntry? = null
         _comics.value = _comics.value.map { c ->
-            if (c.id == comicItem.id) {
+            if (c.id == comicItem.id && (c.currentPage != clamped || c.status != nextStatus)) {
                 c.copy(
                     currentPage = clamped,
                     status = nextStatus,
                     readDate = if (nextStatus == ReadingStatus.READ && c.readDate.isBlank()) today else c.readDate,
-                    updatedAt = nowMs,
+                    updatedAt = storage.nextComicRevision(c.updatedAt),
                     isDirty = true
                 ).also { updatedComic = it }
             } else {
                 c
             }
         }
-        persistAll()
         updatedComic?.let { target ->
-            _debouncedReadingPageUpdates.tryEmit(ReadingPageUpdate(activeOwnerUid(), target))
+            persistComicsNow(activeOwnerUid())
+            if (wasFinishedNow) triggerRecommendationRefreshIfNeeded()
             if (wasFinishedNow) {
                 showNotice(
                     message = "Parabéns! Você concluiu \"${target.title}\"!",
@@ -2600,15 +2432,10 @@ class QuadrinheiroViewModel(
     }
 
     fun clearAllComics() {
+        val revision = storage.nextComicRevision(_comics.value.maxOfOrNull { it.updatedAt } ?: 0L)
         _comics.value = emptyList()
-        persistAll()
-        val uid = activeCloudUid()
-        val repo = cloudRepo
-        if (uid != null && repo != null) {
-            viewModelScope.launch(Dispatchers.IO) {
-                runCatching { repo.deleteAllUserComics(uid) }
-            }
-        }
+        persistComicsNow(activeOwnerUid(), clearRevision = revision)
+        triggerRecommendationRefreshIfNeeded()
         showNotice("Acervo limpo")
     }
 
@@ -2645,19 +2472,16 @@ class QuadrinheiroViewModel(
                 if(curation.restore(privateBackup,backupOwner)) showNotice("Backup restaurado com sucesso")
                 else showNotice("Acervo restaurado; listas pendentes. Abra Listas e tente importar novamente.")
             }
-            _comics.value = restored.comics
-            _profile.value = restored.profile
-            _appSettings.value = restored.settings
-            val uid = _cloudUser.value?.uid
-            val repo = cloudRepo
-            if (uid != null && repo != null) {
-                viewModelScope.launch(Dispatchers.IO) {
-                    runCatching {
-                        repo.saveUserProfile(uid, restored.profile, restored.settings)
-                        repo.syncAllComicsBatch(uid, restored.comics)
-                    }
-                }
+            val remoteUid = activeCloudUid()
+            _comics.value = if (remoteUid == null) restored.comics else restored.comics.map {
+                it.copy(updatedAt = storage.nextComicRevision(it.updatedAt), isDirty = true)
             }
+            _profile.value = if (remoteUid == null) restored.profile else restored.profile.copy(
+                updatedAt = storage.nextComicRevision(restored.profile.updatedAt), isDirty = true
+            )
+            _appSettings.value = restored.settings
+            persistComicsNow(backupOwner)
+            triggerRecommendationRefreshIfNeeded()
             showNotice(if(privateBackup==null) "Backup restaurado com sucesso" else "Acervo restaurado. Restaurando listas e preferências…")
             true
         } else {
@@ -2674,217 +2498,200 @@ class QuadrinheiroViewModel(
      * Restaura assincronamente as recomendações salvas em filesDir sem bloquear a Main Thread
      * e sem depender da sincronização remota do Firestore.
      */
-    suspend fun hydrateRecommendationsForActiveAccountAsync() = withContext(Dispatchers.IO) {
-        val targetUid = activeOwnerUid()
+    suspend fun hydrateRecommendationsForActiveAccountAsync() = withContext(Dispatchers.Main.immediate) {
+        val session = captureSession()
         curation.awaitLocal()
-        if(!curation.isReady(targetUid)) return@withContext
-        val snapshot = storage.loadAccountRecommendationsSnapshot(targetUid)
-        if (snapshot != null) {
-            val unownedRecs = filterOwnedFromRecommendations(snapshot.recommendations.filter { com.example.data.PersonalizedDiscovery.verifiedCandidate(it.comic) != null && !curationFeedback().hides(it.comic) }, _comics.value)
-            withContext(Dispatchers.Main) {
-                if (activeOwnerUid() == targetUid) {
-                    _exploreRecommendationState.value = ExploreRecommendationUiState(
-                        ownerUid = targetUid,
-                        recommendations = unownedRecs,
-                        tasteFingerprint = snapshot.tasteFingerprint,
-                        isRefreshing = false,
-                        isLegacyProvisional = snapshot.isLegacyProvisional
-                    )
-                }
+        if (!isCurrent(session) || !curation.isReady(session.owner)) return@withContext
+        if (restoringRecommendationSession == session) return@withContext
+        restoringRecommendationSession = session
+        val snapshot = try {
+            withContext(Dispatchers.IO) { storage.loadAccountRecommendationsSnapshot(session.owner) }
+        } finally {
+            if (restoringRecommendationSession == session) restoringRecommendationSession = null
+        }
+        if (!isCurrent(session)) return@withContext
+        restoredRecommendationSession = session
+        if (snapshot != null && recommendationJob?.isActive != true && !_exploreRecommendationState.value.hasComputed) {
+            val fingerprint = recommendationFingerprint()
+            val matches = !snapshot.isLegacyProvisional && snapshot.tasteFingerprint == fingerprint
+            val universe = _profile.value.favoriteUniverse
+            if (matches || snapshot.favoriteUniverse == universe || (snapshot.favoriteUniverse == null && universe.isBlank())) {
+                _exploreRecommendationState.value = ExploreRecommendationUiState(
+                    ownerUid = session.owner,
+                    recommendations = filterOwnedFromRecommendations(snapshot.recommendations.filter {
+                        com.example.data.PersonalizedDiscovery.verifiedCandidate(it.comic) != null
+                    }, _comics.value),
+                    favoriteUniverse = universe,
+                    tasteFingerprint = snapshot.tasteFingerprint,
+                    isLegacyProvisional = !matches,
+                    hasComputed = matches
+                )
             }
         }
-        triggerRecommendationRefreshIfNeeded(forceRefresh = false)
+        triggerRecommendationRefreshIfNeeded()
     }
 
     private fun filterOwnedFromRecommendations(
         recs: List<com.example.data.RecommendedComic>,
         library: List<ComicEntry>
     ): List<com.example.data.RecommendedComic> {
-        val ownedIds = library.map { it.id }.filter { it.isNotBlank() }.toSet()
-        val ownedExt = library.map { it.externalId }.filter { it.isNotBlank() }.toSet()
+        val ownedIds = library.flatMap { listOf(it.id, it.externalId) }.filter { it.isNotBlank() }.toSet()
+        val ownedWorks = library.map(com.example.data.PersonalizedDiscovery::recommendationWorkKey).toSet()
+        val feedback = curationFeedback()
         return recs.filter { rec ->
-            !curationFeedback().hides(rec.comic) &&
-            rec.comic.id !in ownedIds &&
-                (rec.comic.externalId.isBlank() || rec.comic.externalId !in ownedExt)
+            !feedback.hides(rec.comic) && rec.comic.id !in ownedIds && rec.comic.externalId !in ownedIds &&
+                com.example.data.PersonalizedDiscovery.recommendationWorkKey(rec.comic) !in ownedWorks
         }
     }
 
-    /**
-     * Coalesce a geração de recomendações caso o tasteFingerprint mude ou haja migração legada provisória.
-     * Nunca invalida nem recalcula sobre biblioteca vazia transitória.
-     */
-    @Synchronized
-    fun triggerRecommendationRefreshIfNeeded(forceRefresh: Boolean = false) {
-        val currentUid = activeOwnerUid()
-        val currentGeneration = authSessionGeneration
-        val librarySnapshot = _comics.value
-        val settingsSnapshot = _appSettings.value
-        val universeSnapshot = _profile.value.favoriteUniverse
-        val feedbackSnapshot = curationFeedback()
+    private fun recommendationFingerprint() = com.example.data.PersonalizedDiscovery.computeCanonicalTasteFingerprint(
+        _comics.value, _appSettings.value, _profile.value.favoriteUniverse, curationFeedback()
+    )
 
-        // Barreira: se restauração local não terminou, não roda sobre estado vazio
-        if (!_isLocalRestoreComplete.value) return
-        if(!curation.isReady(currentUid)) return
-
-        val fingerprint = com.example.data.PersonalizedDiscovery.computeCanonicalTasteFingerprint(
-            librarySnapshot, settingsSnapshot, universeSnapshot, feedbackSnapshot)
-        val requestKey = "$currentUid:$currentGeneration:$fingerprint"
-        val existing = _exploreRecommendationState.value
-        if (!forceRefresh && ((recommendationJob?.isActive == true && requestedRecommendationKey == requestKey) ||
-            (existing.ownerUid == currentUid && existing.tasteFingerprint == fingerprint &&
-                (existing.recommendations.isNotEmpty() || existing.hasComputed) && !existing.isLegacyProvisional))) return
-        requestedRecommendationKey = requestKey
-        recommendationJob?.cancel()
-        recommendationJob = viewModelScope.launch(Dispatchers.IO) {
-            recommendationJobMutex.lock()
-            try {
-                ensureActive()
-                if (activeOwnerUid() != currentUid || authSessionGeneration != currentGeneration) return@launch
-
-                val canonicalFingerprint = com.example.data.PersonalizedDiscovery.computeCanonicalTasteFingerprint(
-                    library = librarySnapshot,
-                    settings = settingsSnapshot,
-                    favoriteUniverse = universeSnapshot,
-                    feedback = feedbackSnapshot
-                )
-
-                val currentState = _exploreRecommendationState.value
-                val isSnapshotAlreadyValid = !forceRefresh &&
-                    currentState.ownerUid == currentUid &&
-                    currentState.tasteFingerprint == canonicalFingerprint &&
-                    (currentState.recommendations.isNotEmpty() || currentState.hasComputed) &&
-                    !currentState.isLegacyProvisional
-
-                if (isSnapshotAlreadyValid) {
-                    return@launch
+    private fun observeRecommendationConnectivity() = viewModelScope.launch {
+        kotlinx.coroutines.flow.callbackFlow<Boolean> {
+            val manager = appContext.getSystemService(android.net.ConnectivityManager::class.java)
+            if (manager == null) {
+                close()
+                return@callbackFlow
+            }
+            val observer = object : android.net.ConnectivityManager.NetworkCallback() {
+                override fun onCapabilitiesChanged(network: android.net.Network, caps: android.net.NetworkCapabilities) {
+                    trySend(caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED))
                 }
-
-                // Sinaliza início de atualização mantendo a lista anterior visível na UI
-                withContext(Dispatchers.Main) {
-                    if (activeOwnerUid() == currentUid) {
-                        _exploreRecommendationState.value = _exploreRecommendationState.value.copy(
-                            ownerUid = currentUid,
-                            isRefreshing = true
-                        )
-                    }
+                override fun onLost(network: android.net.Network) {
+                    trySend(false)
                 }
-
-                val taste = com.example.data.PersonalizedDiscovery.extractTasteProfile(
-                    library = librarySnapshot,
-                    settings = settingsSnapshot,
-                    favoriteUniverse = universeSnapshot,
-                    feedback = feedbackSnapshot
-                )
-
-                // Gera recomendações primariamente a partir do acervo local e candidatos em cache
-                // sem disparar dezenas de requisições HTTP e downloads em segundo plano.
-                val cachedOrLocalPool = if (com.example.data.RecommendationCandidateRetriever.isCacheValid(taste.tasteHash, currentUid)) {
-                    com.example.data.RecommendationCandidateRetriever.getCachedPool(currentUid)
-                } else {
-                    com.example.data.RecommendationCandidateRetriever.retrieveCandidates(
-                        taste, com.example.data.MultiApiSearchEngine(), currentUid)
-                }
-
-                // Personal selections use only taste-driven candidates, never old search/catalog pages.
-                val catalogPool = cachedOrLocalPool.distinctBy { it.id }
-
-                val ranked = com.example.data.PersonalizedDiscovery.recommendWithReasons(
-                    catalog = catalogPool,
-                    library = librarySnapshot,
-                    favoriteUniverse = universeSnapshot,
-                    settings = settingsSnapshot,
-                    feedback = feedbackSnapshot
-                ).take(42)
-
-                val enhancedUnverified = com.example.data.FirebaseAiRecommendationEnhancer.enhanceOrFallback(
-                    taste = taste,
-                    candidates = ranked,
-                    context = appContext,
-                    enabled = settingsSnapshot.aiRecommendationsEnabled
-                )
-
-                ensureActive()
-                if (activeOwnerUid() != currentUid || authSessionGeneration != currentGeneration) return@launch
-
-                val enhanced = com.example.data.RecommendationCoverCheck.filter(
-                    context = appContext,
-                    items = enhancedUnverified,
-                    maxItems = com.example.data.PersonalizedDiscovery.MAX_DURABLE_RECOMMENDATIONS
-                ) { initialBatch ->
-                    if (activeOwnerUid() == currentUid &&
-                        authSessionGeneration == currentGeneration &&
-                        requestedRecommendationKey == requestKey
-                    ) {
-                        val unownedInitial = filterOwnedFromRecommendations(initialBatch, librarySnapshot)
-                        if (unownedInitial.isNotEmpty()) {
-                            withContext(Dispatchers.Main) {
-                                if (activeOwnerUid() == currentUid && requestedRecommendationKey == requestKey) {
-                                    _exploreRecommendationState.value = ExploreRecommendationUiState(
-                                        ownerUid = currentUid,
-                                        recommendations = unownedInitial,
-                                        tasteFingerprint = canonicalFingerprint,
-                                        isRefreshing = false,
-                                        isLegacyProvisional = false,
-                                        hasComputed = true
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-                ensureActive()
-                if (activeOwnerUid() != currentUid || authSessionGeneration != currentGeneration || requestedRecommendationKey != requestKey) return@launch
-                if (enhanced.isNotEmpty()) {
-                    // Grava snapshot durável de até 30 itens em filesDir (<= 96 KB)
-                    storage.saveAccountRecommendationsSnapshot(
-                        ownerUid = currentUid,
-                        tasteFingerprint = canonicalFingerprint,
-                        items = enhanced,
-                        libraryCount = librarySnapshot.size
-                    )
-
-                    // Grava espelho de nuvem em AppSettings sem marcar Profile.isDirty
-                    val cloudJson = com.example.data.PersonalizedDiscovery.encodeCachedRecommendations(enhanced)
-                    val cloudStamp = "$canonicalFingerprint:${System.currentTimeMillis()}"
-                    saveLocalRecommendationSettingsMirror(cloudJson, cloudStamp)
-
-                    val unownedEnhanced = filterOwnedFromRecommendations(enhanced, librarySnapshot)
-                    withContext(Dispatchers.Main) {
-                        if (activeOwnerUid() == currentUid) {
-                            _exploreRecommendationState.value = ExploreRecommendationUiState(
-                                ownerUid = currentUid,
-                                recommendations = unownedEnhanced,
-                                tasteFingerprint = canonicalFingerprint,
-                                isRefreshing = false,
-                                isLegacyProvisional = false,
-                                hasComputed = true
-                            )
-                        }
-                    }
-                } else {
-                    withContext(Dispatchers.Main) {
-                        if (activeOwnerUid() == currentUid) {
-                            _exploreRecommendationState.value = _exploreRecommendationState.value.copy(isRefreshing = false,
-                                tasteFingerprint=canonicalFingerprint,isLegacyProvisional=false,hasComputed=true)
-                        }
-                    }
-                }
-            } finally {
-                recommendationJobMutex.unlock()
+            }
+            manager.registerDefaultNetworkCallback(observer)
+            awaitClose { manager.unregisterNetworkCallback(observer) }
+        }.distinctUntilChanged().collect { online ->
+            if (online && recommendationJob?.isActive != true && !_exploreRecommendationState.value.hasComputed) {
+                refreshRecommendations(forceRefresh = true)
             }
         }
     }
 
-    private fun saveLocalRecommendationSettingsMirror(cloudJson: String, tasteStamp: String) {
-        val curSettings = _appSettings.value
-        if (curSettings.cachedRecommendationsJson != cloudJson || curSettings.recommendationTasteHash != tasteStamp) {
-            val nextSettings = curSettings.copy(
-                cachedRecommendationsJson = cloudJson,
-                recommendationTasteHash = tasteStamp
-            )
-            _appSettings.value = nextSettings
-            // Salva apenas localmente sem marcar ReaderProfile como sujo para evitar cascade no Firestore
-            storage.saveState(_comics.value, _profile.value, nextSettings, activeOwnerUid())
+    private data class RecommendationRequest(val session: SessionStamp, val fingerprint: String)
+    @Volatile private var activeRecommendationRequest: RecommendationRequest? = null
+    private var lastRecommendationFailureAt = 0L
+
+    fun triggerRecommendationRefreshIfNeeded(forceRefresh: Boolean = false) {
+        viewModelScope.launch {
+            refreshRecommendations(forceRefresh)
+        }
+    }
+
+    private fun refreshRecommendations(forceRefresh: Boolean) {
+        val session = captureSession()
+        if (!_isLocalRestoreComplete.value || !curation.isReady(session.owner)) return
+        // A validated network can be reported before disk restoration finishes.
+        // Let local cards arrive first, even if the provider is slow or offline.
+        if (restoredRecommendationSession != session) {
+            if (restoringRecommendationSession != session) {
+                viewModelScope.launch { hydrateRecommendationsForActiveAccountAsync() }
+            }
+            return
+        }
+        val library = _comics.value
+        val settings = _appSettings.value
+        val universe = _profile.value.favoriteUniverse
+        val feedback = curationFeedback()
+        val fingerprint = recommendationFingerprint()
+        val request = RecommendationRequest(session, fingerprint)
+        val existing = _exploreRecommendationState.value
+        if (!forceRefresh) {
+            if (activeRecommendationRequest == request && recommendationJob?.isActive == true) return
+            if (existing.ownerUid == session.owner && existing.tasteFingerprint == fingerprint && existing.hasComputed) return
+            if (activeRecommendationRequest == request && android.os.SystemClock.elapsedRealtime() - lastRecommendationFailureAt < 30_000L) return
+        }
+
+        recommendationJob?.cancel()
+        activeRecommendationRequest = request
+        val compatible = existing.ownerUid == session.owner && existing.favoriteUniverse == universe
+        val provisional = if (compatible) filterOwnedFromRecommendations(existing.recommendations, library) else emptyList()
+        _exploreRecommendationState.value = ExploreRecommendationUiState(
+            ownerUid = session.owner,
+            recommendations = provisional,
+            favoriteUniverse = universe,
+            tasteFingerprint = if (compatible) existing.tasteFingerprint else "",
+            isRefreshing = true,
+            isLegacyProvisional = provisional.isNotEmpty()
+        )
+        fun stillCurrent() = isCurrent(session) && activeRecommendationRequest === request
+        recommendationJob = viewModelScope.launch {
+            try {
+                val (verified, coverage) = withContext(Dispatchers.IO) {
+                    val taste = com.example.data.PersonalizedDiscovery.extractTasteProfile(library, settings, universe, feedback)
+                    val retrieved = com.example.data.RecommendationCandidateRetriever.retrieveCandidateResult(
+                        taste, com.example.data.MultiApiSearchEngine(), session.owner
+                    )
+                    val ranked = com.example.data.PersonalizedDiscovery.recommendWithReasons(
+                        catalog = retrieved.items, library = library, favoriteUniverse = universe,
+                        settings = settings, feedback = feedback
+                    ).take(42)
+                    val enriched = com.example.data.FirebaseAiRecommendationEnhancer.enhanceOrFallback(
+                        taste, ranked, appContext, settings.aiRecommendationsEnabled
+                    )
+                    val filtered = com.example.data.RecommendationCoverCheck.filter(appContext, enriched)
+                    val required = minOf(ranked.size, com.example.data.RecommendationCoverCheck.INITIAL_FAST_BATCH_TARGET)
+                    val coverage = when {
+                        ranked.isNotEmpty() && filtered.isEmpty() -> MultiApiSearchEngine.SearchCoverage.UNAVAILABLE
+                        retrieved.coverage == MultiApiSearchEngine.SearchCoverage.COMPLETE && filtered.size < required ->
+                            MultiApiSearchEngine.SearchCoverage.PARTIAL
+                        else -> retrieved.coverage
+                    }
+                    filtered to coverage
+                }
+                if (!stillCurrent() || recommendationFingerprint() != fingerprint) return@launch
+                val visible = filterOwnedFromRecommendations(verified, _comics.value)
+                if (coverage != MultiApiSearchEngine.SearchCoverage.COMPLETE) {
+                    lastRecommendationFailureAt = android.os.SystemClock.elapsedRealtime()
+                    _exploreRecommendationState.value = _exploreRecommendationState.value.copy(
+                        recommendations = visible.ifEmpty { filterOwnedFromRecommendations(provisional, _comics.value) },
+                        isLegacyProvisional = true,
+                        coverage = coverage
+                    )
+                    return@launch
+                }
+                val saved = withContext(Dispatchers.IO) {
+                    storage.saveAccountRecommendationsSnapshot(
+                        ownerUid = session.owner, tasteFingerprint = fingerprint, items = visible,
+                        libraryCount = library.size, favoriteUniverse = universe, canCommit = ::stillCurrent
+                    )
+                }
+                if (!stillCurrent() || recommendationFingerprint() != fingerprint) return@launch
+                _exploreRecommendationState.value = ExploreRecommendationUiState(
+                    ownerUid = session.owner,
+                    recommendations = visible,
+                    favoriteUniverse = universe,
+                    tasteFingerprint = fingerprint,
+                    hasComputed = true,
+                    coverage = coverage
+                )
+                if (saved) {
+                    _appSettings.value = _appSettings.value.copy(
+                        cachedRecommendationsJson = com.example.data.PersonalizedDiscovery.encodeCachedRecommendations(visible),
+                        recommendationTasteHash = fingerprint
+                    )
+                    persistAll(session.owner)
+                }
+            } catch (cancel: kotlinx.coroutines.CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                if (stillCurrent()) {
+                    lastRecommendationFailureAt = android.os.SystemClock.elapsedRealtime()
+                    _exploreRecommendationState.value = _exploreRecommendationState.value.copy(
+                        coverage = MultiApiSearchEngine.SearchCoverage.UNAVAILABLE
+                    )
+                }
+            } finally {
+                if (stillCurrent()) {
+                    _exploreRecommendationState.value = _exploreRecommendationState.value.copy(
+                        isRefreshing = false
+                    )
+                }
+            }
         }
     }
 }

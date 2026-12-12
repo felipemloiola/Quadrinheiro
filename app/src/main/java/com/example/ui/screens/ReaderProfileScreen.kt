@@ -63,7 +63,9 @@ import com.example.ui.theme.LocalIOS27Theme
 fun ReaderProfileScreen(comics: List<ComicEntry>, profile: ReaderProfile, settings: AppSettings,
     listState: LazyListState, onSettings: () -> Unit, onLibrary: () -> Unit,
     onEditProfile: () -> Unit, onUpdateShowcase: (List<String>, List<String>, Map<String, String>) -> Unit,
-    onCommitProfile: (ReaderProfile, String) -> Unit = { _, _ -> },
+    onCommitProfile: suspend (ReaderProfile, String) -> Boolean = { _, _ -> false },
+    handleCheckUnavailable: Boolean = false,
+    editorProfile: ReaderProfile = profile,
     onHandleChange: (String) -> Unit = {}, handleFeedback: String = "",
     onComic: (ComicEntry) -> Unit, onStatistics: () -> Unit) {
     val theme = LocalIOS27Theme.current
@@ -318,14 +320,15 @@ fun ReaderProfileScreen(comics: List<ComicEntry>, profile: ReaderProfile, settin
     }
     AppPageTransition(
         page = AppPage(if (editorOpen) "profileEditor" else "profile", null, null, false),
-        backEnabled = editorOpen,
+        backEnabled = false, // The editor confirms unsaved changes before leaving.
         onBack = { editorOpen = false }
     ) { page ->
     if (page.tab == "profileEditor") {
         Box(Modifier.fillMaxSize().background(theme.bgPrimary).statusBarsPadding()) {
             ProfileEditorScreen(
-                profile, settings, { editorOpen = false }, onCommitProfile, onHandleChange, handleFeedback,
-                onEditFavorite = ::openFavorite, favoriteSlotModifier = favoriteSlotModifier
+                editorProfile, settings, { editorOpen = false }, onCommitProfile, onHandleChange, handleFeedback,
+                onEditFavorite = ::openFavorite, favoriteSlotModifier = favoriteSlotModifier,
+                handleCheckUnavailable = handleCheckUnavailable
             )
         }
     } else LazyColumn(state = listState, modifier = Modifier.fillMaxSize().testTag("reader_profile"),
@@ -688,7 +691,7 @@ fun ReaderProfileScreen(comics: List<ComicEntry>, profile: ReaderProfile, settin
                         }
                     }
                     if (characters) {
-                        val shownCharacters = characterResults.filter { it.name.take(60) !in excluded }
+                        val shownCharacters = characterResults.filter { it.name.take(60) !in excluded }.distinctBy { it.id }
                         items(shownCharacters, key = { it.id }) { result ->
                             val name = result.name.take(60)
                             FavoritePickerTile(
@@ -750,6 +753,7 @@ internal fun FavoritePickerTile(
     artwork: @Composable () -> Unit
 ) {
     val theme = LocalIOS27Theme.current
+    val largeType = LocalDensity.current.fontScale >= 1.35f
     val tileModifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
             .then(if (inlineArtworkWidth != null) Modifier else Modifier.clip(RoundedCornerShape(12.dp)))
             .then(
@@ -772,10 +776,10 @@ internal fun FavoritePickerTile(
                 .then(if (accessibilityLabel == null) Modifier else Modifier.clearAndSetSemantics {})
         ) {
             Text(title, color = theme.textPrimary, style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.SemiBold, maxLines = titleLines, overflow = TextOverflow.Ellipsis)
+                fontWeight = FontWeight.SemiBold, maxLines = if (largeType) Int.MAX_VALUE else titleLines, overflow = TextOverflow.Ellipsis)
             if (subtitle.isNotBlank()) {
                 Text(subtitle, color = theme.textSecondary, style = MaterialTheme.typography.bodySmall,
-                    maxLines = if (inlineArtworkWidth != null) 4 else 3, overflow = TextOverflow.Ellipsis)
+                    maxLines = if (largeType) Int.MAX_VALUE else if (inlineArtworkWidth != null) 4 else 3, overflow = TextOverflow.Ellipsis)
             }
         }
     }

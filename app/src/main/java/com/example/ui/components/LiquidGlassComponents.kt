@@ -1678,7 +1678,8 @@ fun LiquidGlassSegmentedControl(
     tabIcons: List<ImageVector?>? = null,
     scrollableLabels: Boolean = false,
     forceLensPreview: Boolean = false,
-    optionIdentity: List<Any?> = tabs
+    optionIdentity: List<Any?> = tabs,
+    labelSize: androidx.compose.ui.unit.TextUnit = if (tabs.size > 3) 12.sp else 13.sp
 ) {
     if (tabs.isEmpty()) return
     val palette = LocalIOS27Theme.current
@@ -1753,7 +1754,11 @@ fun LiquidGlassSegmentedControl(
                 currentStatic != still || latestSelection != originalSelection || gestureVersion != version
             fun follow(x: Float, animate: Boolean = false) {
                 val value = geometry.fingerValue(x, size.width.toFloat(), inset.toPx(), options.size, directionIsRtl)
-                pointerValue = value.roundToInt()
+                // Keep the visual lens continuous while filtering jitter at a segment boundary.
+                val deadband = (4.dp.toPx() * options.size / size.width.coerceAtLeast(1)).coerceAtMost(.12f)
+                if (pointerValue < 0 || kotlin.math.abs(value - pointerValue) > .5f + deadband) {
+                    pointerValue = value.roundToInt()
+                }
                 if (!still) {
                     if (animate) dragIndicator.animateToValue(value)
                     else dragIndicator.updateValue(value)
@@ -1924,7 +1929,7 @@ fun LiquidGlassSegmentedControl(
                             label,
                             style = TextStyle(
                                 color = palette.textPrimary,
-                                fontSize = if (tabs.size > 3) 12.sp else 13.sp,
+                                fontSize = labelSize,
                                 fontWeight = FontWeight.Medium,
                                 textAlign = androidx.compose.ui.text.style.TextAlign.Center
                             ),
@@ -2134,6 +2139,7 @@ internal fun Modifier.trackMenuPress(host: LiquidGlassMenuHostState?, id: String
                         if ((finger.position - down.position).getDistance() > viewConfiguration.touchSlop) dragged = true
                         if (dragged) {
                             val bounds = request.anchorBounds
+                            finger.consume()
                             host.onTriggerDrag?.invoke(Offset(bounds.left.toFloat(), bounds.top.toFloat()) + finger.position, !finger.pressed)
                         }
                     }

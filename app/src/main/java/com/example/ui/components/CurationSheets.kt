@@ -354,6 +354,20 @@ internal fun CurationError(controller: CurationController) {
 }
 
 @Composable
+internal fun CurationWriteAvailability(ready: Boolean, loading: Boolean, retry: () -> Unit) {
+    if (ready) return
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+        Text(
+            if (loading) "Conferindo a versão mais recente das suas listas…"
+            else "Conecte-se e recarregue suas listas para liberar a edição.",
+            color = LocalIOS27Theme.current.textSecondary,
+            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
+        )
+        if (!loading) TextButton(onClick = retry) { Text("Tentar novamente") }
+    }
+}
+
+@Composable
 internal fun CurationField(label: String, value: String, max: Int, enabled: Boolean=true, onChange: (String)->Unit) {
     val t=LocalIOS27Theme.current
     TextField(value=value,enabled=enabled,onValueChange={ if(it.length<=max) onChange(it) },label={ Text(label) },
@@ -408,21 +422,25 @@ internal fun AddToListSheet(
     val scope=rememberCoroutineScope()
     var creating by remember(state.owner) { mutableStateOf<ComicList?>(null) }
     var pendingDrafts by remember(state.owner) {mutableStateOf(emptyList<ComicList>())}
-    LaunchedEffect(state.owner) {pendingDrafts=controller.drafts()}
+    var addingTo by remember(state.owner) { mutableStateOf<String?>(null) }
+    var editorSave by remember(state.owner) { mutableStateOf<ComicList?>(null) }
+    LaunchedEffect(state.owner, creating) { if (creating == null) pendingDrafts = controller.drafts() }
     val ref=remember(comic) { ListComic.from(comic) }
     val t = LocalIOS27Theme.current
-    var query by remember { mutableStateOf("") }
+    var query by remember(state.owner) { mutableStateOf("") }
     val panel=rememberCurationPanelState()
     val matchingDrafts = remember(pendingDrafts, query) { pendingDrafts.filter { it.name.contains(query, true) } }
     val matches = remember(state.lists, query) { state.lists.filter { !it.deleted && it.name.contains(query, true) } }
-    CurationSheet("Adicionar a uma lista",onClose,busy=state.saving,error=state.error,panel=panel) {
+    CurationSheet("Adicionar a uma lista",onClose,busy=state.saving || addingTo != null,error=state.error,panel=panel) {
         CurationError(controller)
+        CurationWriteAvailability(state.ready, state.loading) { controller.load(true) }
         Row(Modifier.padding(16.dp), verticalAlignment=Alignment.CenterVertically, horizontalArrangement=Arrangement.spacedBy(12.dp)) {
             BookCover(comic.coverUrl,comic.displayTitle,spine3d=false,modifier=Modifier.size(48.dp,72.dp))
             Text(comic.displayTitle, color = t.textPrimary, fontWeight = FontWeight.SemiBold)
         }
         AppleTextField(query,{query=it},"Buscar lista",modifier=Modifier.padding(horizontal=16.dp), capsuleSearch = true)
-        EditorialAction("Criar nova lista",{creating=ComicList(items=listOf(ref))},Modifier.fillMaxWidth().padding(16.dp),!state.saving && !state.loading)
+        EditorialAction("Criar nova lista",{creating=ComicList(items=listOf(ref))},Modifier.fillMaxWidth().padding(16.dp),
+            state.ready && !state.saving && !state.loading && addingTo == null)
         LazyColumn(Modifier.weight(1f),contentPadding=PaddingValues(16.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
             items(matchingDrafts,key={"draft:${it.id}"}) {pending ->
                 val included=pending.items.any {it.key==ref.key}
@@ -433,10 +451,20 @@ internal fun AddToListSheet(
             if(matches.isEmpty() && matchingDrafts.isEmpty() && !state.loading) item {Text("Nenhuma lista encontrada",color=t.textSecondary)}
             items(matches,key={it.id}) { list ->
                 val included=list.items.any {it.key==ref.key}
-                CompactListRow(list,onClick={scope.launch {
-                    val updated = list.copy(items = list.items + ref)
-                    if (controller.save(updated, state.owner)) panel.close { onAddedToList?.invoke(updated) }
-                }},enabled=!included && list.items.size<200 && !state.saving && !state.loading,
+                CompactListRow(list,onClick={
+                    if (addingTo == null) {
+                        addingTo = list.id
+                        scope.launch {
+                            try {
+                                controller.addComic(list.id, ref, state.owner)?.let { updated ->
+                                    panel.close { onAddedToList?.invoke(updated) }
+                                }
+                            } finally {
+                                addingTo = null
+                            }
+                        }
+                    }
+                },enabled=!included && list.items.size<200 && state.ready && !state.saving && !state.loading && addingTo == null,
                     trailing=if(included) "Já adicionada" else if(list.items.size>=200) "Limite de 200 HQs" else null)
             }
         }
@@ -449,13 +477,13 @@ internal fun AddToListSheet(
                     library = library,
                     controller = controller,
                     searchCatalog = searchCatalog,
-                    onOpenComic = {}
+                    onOpenComic = {},
+                    onSaved = { editorSave = it }
                 ) {
-                    val created = controller.state.value.lists.firstOrNull { it.id == draft.id && !it.deleted }
                     creating = null
-                    if (created != null) {
-                        panel.close { onAddedToList?.invoke(created) }
-                    }
+                    val saved = editorSave
+                    editorSave = null
+                    if (saved != null) panel.close { onAddedToList?.invoke(saved) }
                 }
             }
         }
@@ -503,20 +531,20 @@ fun PersonalListsScreen(library: List<ComicEntry>, controller: CurationControlle
                                 Text("Suas coleções",color=t.textSecondary,fontSize=12.sp,fontWeight=FontWeight.Medium)
                                 Text("Biblioteca",color=t.textPrimary,fontWeight=FontWeight.Bold,fontSize=28.sp,letterSpacing=(-.5).sp)
                             }
-                            IconButton(onClick={openEditor(ComicList())},enabled=!state.loading && !state.saving) { Icon(Icons.Default.Add,"Criar lista",tint=t.textPrimary) }
+                            IconButton(onClick={openEditor(ComicList())},enabled=state.ready && !state.loading && !state.saving) { Icon(Icons.Default.Add,"Criar lista",tint=t.textPrimary) }
                         }
                         HorizontalDivider(color=t.divider,thickness=.5.dp)
                         Spacer(Modifier.height(16.dp))
                         AppleSegmentedPicker(value="lists",onChange=onSection,options=listOf(SegmentOption("shelf","Estante",LucideIcons.Library),SegmentOption("diary","Diário",LucideIcons.Calendar),SegmentOption("lists","Listas",Icons.Default.FormatListNumbered)))
                     } else if (active.isNotEmpty() || drafts.isNotEmpty()) {
-                        TextButton(onClick={openEditor(ComicList())},enabled=!state.loading && !state.saving,modifier=Modifier.align(Alignment.End)) {
+                        TextButton(onClick={openEditor(ComicList())},enabled=state.ready && !state.loading && !state.saving,modifier=Modifier.align(Alignment.End)) {
                             Icon(Icons.Default.Add,null,modifier=Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
                             Text("Criar lista")
                         }
                     }
                     CurationError(controller)
-                    if(state.error!=null) TextButton(onClick={controller.load(true)}) {Text("Tentar novamente",color=t.textPrimary)}
+                    CurationWriteAvailability(state.ready, state.loading) { controller.load(true) }
                     if(state.localOnly && state.owner!="guest_local") Text("Listas salvas nesta conta, neste aparelho",color=t.textSecondary,fontSize=12.sp,modifier=Modifier.padding(top=12.dp))
                 }
             }
@@ -528,7 +556,7 @@ fun PersonalListsScreen(library: List<ComicEntry>, controller: CurationControlle
                     Icon(Icons.Default.CollectionsBookmark,null,tint=t.textSecondary,modifier=Modifier.size(64.dp))
                     Text("Suas listas começam aqui",color=t.textPrimary,fontSize=22.sp,fontWeight=FontWeight.SemiBold)
                     Text("Organize HQs por tema ou crie seu ranking.",color=t.textSecondary)
-                    EditorialAction("Criar minha primeira lista",{openEditor(ComicList())})
+                    EditorialAction("Criar minha primeira lista",{openEditor(ComicList())},enabled=state.ready && !state.saving)
                 }
             }
             if(featured!=null) item(key="featured:${featured.id}") {FeaturedListCard(featured,{viewing=featured})}
@@ -547,12 +575,13 @@ fun PersonalListsScreen(library: List<ComicEntry>, controller: CurationControlle
             onChooseCover=if(list.coverItem()!=null) ({openEditor(list,ListEditorDestination.ChooseCover)}) else null,
             onHighlight={scope.launch {
             val stamp=maxOf(System.currentTimeMillis(),(active.maxOfOrNull {it.featuredAt} ?: 0)+1)
-            controller.save(list.copy(featuredAt=stamp),state.owner)
+            controller.save(list.copy(featuredAt=stamp),state.owner,recordDraft=false)
         }},onDelete={scope.launch {
             if (controller.save(list.copy(deleted=true,items=emptyList(),description="",name="Lista excluída"),state.owner)) {
                 viewing=null
             }
-        }},busy=state.saving || state.loading)
+        }},busy=state.saving, editingReady=state.ready && !state.loading, loading=state.loading,
+            error=state.error, onReload={controller.load(true)})
     }
     editing?.let { list -> CompositionLocalProvider(LocalCurationPageDepth provides if(viewing!=null)1 else 0) {key(state.owner,list.id) {
         ListEditor(list,library,controller,searchCatalog,onOpenComic={preview=it},onConnectAccount=onConnectAccount,destination=destination) { editing=null;scope.launch {drafts=controller.drafts()} }
@@ -569,10 +598,12 @@ fun PersonalListsScreen(library: List<ComicEntry>, controller: CurationControlle
 @Composable
 internal fun ListEditor(initial: ComicList, library: List<ComicEntry>, controller: CurationController,
     searchCatalog: ((String) -> Flow<List<ComicEntry>>)?, onOpenComic: (ComicEntry)->Unit,onConnectAccount:(()->Unit)?=null,
-    destination: ListEditorDestination = ListEditorDestination.Editor, onClose: ()->Unit) {
+    destination: ListEditorDestination = ListEditorDestination.Editor,
+    onSaved: ((ComicList) -> Unit)? = null, onClose: ()->Unit) {
     val state by controller.state.collectAsStateWithLifecycle()
     val owner=remember {state.owner}
     var draft by remember(initial.id) {mutableStateOf(initial)}
+    var closeBaseline by remember(initial.id) { mutableStateOf(initial) }
     var adding by remember {mutableStateOf(destination == ListEditorDestination.AddComics)}
     var artwork by remember {mutableStateOf(destination == ListEditorDestination.ChooseCover)}
     var deleting by remember {mutableStateOf(false)}
@@ -581,7 +612,8 @@ internal fun ListEditor(initial: ComicList, library: List<ComicEntry>, controlle
     var publishConfirmation by remember {mutableStateOf(false)}
     var connectConfirmation by remember {mutableStateOf(false)}
     var closeFailure by remember {mutableIntStateOf(0)}
-    var reloadRequested by remember {mutableStateOf(false)}
+    var replacing by remember { mutableStateOf<ComicList?>(null) }
+    var usingSavedVersion by remember { mutableStateOf(false) }
     var moving by remember {mutableStateOf<ListComic?>(null)}
     var position by remember {mutableStateOf("")}
     var noting by remember {mutableStateOf<ListComic?>(null)}
@@ -598,12 +630,8 @@ internal fun ListEditor(initial: ComicList, library: List<ComicEntry>, controlle
     val t=LocalIOS27Theme.current
     var dragStartItems by remember { mutableStateOf(draft.items) }
     val editorPanel=rememberCurationPanelState()
-    LaunchedEffect(state.loading,state.lists,reloadRequested) {
-        if(reloadRequested && !state.loading && state.error==null) {
-            state.lists.firstOrNull {it.id==initial.id && !it.deleted}?.let {draft=it}
-            reloadRequested=false
-        }
-    }
+    val savedVersion = state.lists.firstOrNull { it.id == draft.id && !it.deleted }
+    val hasConflict = state.ready && ((savedVersion?.revision ?: 0L) != draft.revision)
     fun move(key: String, target: Int) {
         val index = draft.items.indexOfFirst { it.key == key }
         if (index < 0 || index == target) return
@@ -668,22 +696,52 @@ internal fun ListEditor(initial: ComicList, library: List<ComicEntry>, controlle
         settlingOffset = 0f
     }
     fun closeDraft() { if(state.saving) return;scope.launch {if(controller.preserveDraft(draft,owner)) editorPanel.close() else closeFailure++} }
-    CurationSheet(if(initial.revision==0L) "Criar lista" else "Editar lista",onClose,busy=state.saving,error=state.error,reopenKey=closeFailure,panel=editorPanel,menus=true,
-        onCloseRequest=if(draft==initial)null else ({leaving=true}),
-        actionLabel=if(state.saving) "Salvando…" else "Salvar lista",
-        actionEnabled=draft.name.isNotBlank() && state.ready && !state.loading,
-        onAction={scope.launch {if(controller.save(draft,owner)) editorPanel.close()}}) {
-        CurationError(controller)
-        if(state.error!=null && !state.ready) TextButton(onClick={controller.load(true)}) {Text("Tentar novamente",color=t.textPrimary)}
-        if(state.error!=null && state.ready) TextButton(onClick={scope.launch {controller.preserveDraft(draft,owner);controller.load(true);reloadRequested=true}}) {
-            Text("Recarregar versão salva · preservar rascunho",color=t.accent)
+    fun saveDraft(candidate: ComicList) {
+        scope.launch {
+            if (controller.save(candidate, owner, recordDraft = candidate.id == draft.id)) {
+                if (candidate.id != draft.id) controller.discardDraft(draft.id, owner)
+                controller.state.value.takeIf { it.owner == owner }?.lists
+                    ?.firstOrNull { it.id == candidate.id && !it.deleted }?.let { onSaved?.invoke(it) }
+                editorPanel.close()
+            }
         }
-        if(state.error!=null && state.ready && initial.revision>0) TextButton(enabled=!state.saving,onClick={scope.launch {
-            if(controller.save(draft.copy(id=java.util.UUID.randomUUID().toString(),revision=0,deleted=false),owner)) editorPanel.close()
-        }}) {Text("Salvar meu rascunho como nova lista",color=t.accent)}
-        if(state.error!=null && state.ready) TextButton(enabled=!state.saving,onClick={discarding=true}) {Text("Descartar este rascunho",color=t.textSecondary)}
+    }
+    CurationSheet(if(initial.revision==0L) "Criar lista" else "Editar lista",onClose,busy=state.saving,error=state.error,reopenKey=closeFailure,panel=editorPanel,menus=true,
+        onCloseRequest=if(draft==closeBaseline)null else ({leaving=true}),
+        actionLabel=if(state.saving) "Salvando…" else "Salvar lista",
+        actionEnabled=draft.name.isNotBlank() && state.ready && !state.loading && !hasConflict,
+        onAction={saveDraft(draft)}) {
+        CurationError(controller)
+        CurationWriteAvailability(state.ready, state.loading) {
+            scope.launch { if (controller.preserveDraft(draft, owner)) controller.load(true) }
+        }
+        if (state.ready && state.error != null && !state.loading && !hasConflict) {
+            TextButton(enabled = !state.saving && draft.name.isNotBlank(), onClick = { saveDraft(draft) }) {
+                Text("Tentar novamente", color = t.accent)
+            }
+        }
         LazyColumn(Modifier.weight(1f).testTag("list_editor_items"),state=editorListState,contentPadding=PaddingValues(16.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
             item {
+                if (hasConflict) {
+                    Text(
+                        if (savedVersion == null) "Esta lista foi excluída em outro aparelho."
+                        else "A versão da conta mudou desde que você começou este rascunho.",
+                        color = t.textSecondary, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
+                    )
+                    if (savedVersion != null) {
+                        Text("${savedVersion.name} · ${savedVersion.items.size} HQs na versão da conta", color = t.textSecondary)
+                        TextButton(enabled = !state.saving && !state.loading, onClick = { usingSavedVersion = true }) {
+                            Text("Usar a versão da conta")
+                        }
+                        TextButton(enabled = !state.saving && !state.loading && draft.name.isNotBlank(),
+                            onClick = { replacing = savedVersion }) { Text("Substituir pelo meu rascunho") }
+                    }
+                    TextButton(enabled = !state.saving && !state.loading && draft.name.isNotBlank(), onClick = {
+                        saveDraft(draft.copy(id = java.util.UUID.randomUUID().toString(), revision = 0, deleted = false,
+                            isPublic = false, featuredAt = 0))
+                    }) { Text("Salvar como nova lista privada") }
+                    Spacer(Modifier.height(12.dp))
+                }
                 if(draft.coverItem()!=null) {
                     ListArtwork(draft,Modifier.fillMaxWidth().aspectRatio(2f).clip(RoundedCornerShape(18.dp)))
                     Spacer(Modifier.height(12.dp))
@@ -763,7 +821,7 @@ internal fun ListEditor(initial: ComicList, library: List<ComicEntry>, controlle
                         BookCover(entry.cover,entry.title,spine3d=false,modifier=Modifier.size(52.dp,78.dp).clearAndSetSemantics {})
                         Box(Modifier.weight(1f).heightIn(min=48.dp).clickable(enabled=!state.saving,onClickLabel="Ver ${entry.title}") {
                             scope.launch {
-                                if (controller.preserveDraft(draft, owner)) {
+                                if (draft == closeBaseline || controller.preserveDraft(draft, owner)) {
                                     onOpenComic(library.firstOrNull { ListComic.from(it).key == entry.key } ?: entry.comic())
                                 }
                             }
@@ -781,7 +839,9 @@ internal fun ListEditor(initial: ComicList, library: List<ComicEntry>, controlle
                 }
             }
             if(initial.revision>0) item(key="delete-list") {
-                TextButton(onClick={deleting=true},enabled=!state.saving) {Text("Excluir lista",color=t.textSecondary)}
+                TextButton(onClick={deleting=true},enabled=state.ready && !state.loading && !state.saving && !hasConflict) {
+                    Text("Excluir lista",color=t.textSecondary)
+                }
             }
         }
     }
@@ -801,8 +861,25 @@ internal fun ListEditor(initial: ComicList, library: List<ComicEntry>, controlle
     if(discarding) CurationPrompt("Descartar este rascunho?",{discarding=false},"Descartar rascunho",{scope.launch {
         if(controller.discardDraft(draft.id,owner))editorPanel.close()
     }},cancelLabel="Continuar editando") {Text("As alterações não salvas nesta lista serão descartadas. Seu acervo e a lista salva permanecem.",color=t.textSecondary)}
+    if (usingSavedVersion && savedVersion != null) CurationPrompt(
+        "Usar a versão da conta?", { usingSavedVersion = false }, "Descartar meu rascunho", {
+            scope.launch {
+                if (controller.discardDraft(draft.id, owner)) {
+                    draft = savedVersion
+                    closeBaseline = savedVersion
+                }
+            }
+        }
+    ) { Text("As alterações deste rascunho serão descartadas.", color = t.textSecondary) }
+    replacing?.let { target ->
+        CurationPrompt("Substituir a versão da conta?", { replacing = null }, "Substituir lista",
+            { saveDraft(draft.copy(revision = target.revision)) }, confirmDestructive = true) {
+            Text("A versão de “${target.name}” na conta será substituída pelo conteúdo e pela ordem do seu rascunho.",
+                color = t.textSecondary)
+        }
+    }
     if(deleting) CurationPrompt("Excluir esta lista?",{deleting=false},"Excluir lista",{scope.launch {
-        if(controller.save(initial.copy(deleted=true,items=emptyList(),description="",name="Lista excluída"),owner))editorPanel.close()
+        if(controller.save(draft.copy(deleted=true,items=emptyList(),description="",name="Lista excluída"),owner))editorPanel.close()
     }}) {Text("Suas HQs, resenhas e registros de leitura serão preservados.",color=t.textSecondary)}
     moving?.let {entry -> CurationPrompt("Mover para posição",{moving=null},"Mover",{move(entry.key,position.toInt()-1)},confirmEnabled=position.toIntOrNull() in 1..draft.items.size) {
         CurationField("Posição de 1 a ${draft.items.size}",position,4) {position=it.filter(Char::isDigit)}

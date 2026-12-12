@@ -575,7 +575,8 @@ data class ComicEntry(
     val seriesName: String = "",
     val issueNumber: Int = 0,
     val updatedAt: Long = 0L,
-    val isDirty: Boolean = false
+    val isDirty: Boolean = false,
+    val cloudMutationRevision: Long = 0L
 ) {
     val displayTitle: String
         get() = titlePtBr.ifBlank { title }
@@ -855,6 +856,8 @@ enum class UsernameAvailabilityStatus {
     CHECKING,
     AVAILABLE_OWNED,
     AVAILABLE_NEW,
+    UNAVAILABLE,
+    SAVE_FAILED,
     TAKEN,
     INVALID
 }

@@ -69,7 +69,28 @@ import kotlin.math.tanh
 @Stable
 internal class GlassContainerCoordinator {
     var activeIndex by mutableIntStateOf(-1)
-    var activePressProgress by mutableFloatStateOf(0f)
+    var activePress by mutableStateOf<State<Float>?>(null)
+    val activePressProgress get() = activePress?.value?.coerceIn(0f, 1f) ?: 0f
+}
+
+// Keep the last spring attached through release. Only the drawing layer reads its frames.
+@Composable
+private fun CoordinateGlassPress(
+    group: GlassContainerCoordinator?, index: Int, progress: State<Float>, pressed: Boolean
+) {
+    if (group == null) return
+    if (pressed) SideEffect {
+        group.activeIndex = index
+        group.activePress = progress
+    }
+    DisposableEffect(group, progress) {
+        onDispose {
+            if (group.activePress === progress) {
+                group.activePress = null
+                group.activeIndex = -1
+            }
+        }
+    }
 }
 
 internal val LocalGlassContainerCoordinator = compositionLocalOf<GlassContainerCoordinator?> { null }
@@ -130,25 +151,16 @@ internal fun LiquidGlassPillButton(
 
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
-    val pressProgress by animateFloatAsState(
+    val pressState = animateFloatAsState(
         targetValue = if (isPressed && enabled && !motion.reduced) 1f else 0f,
         animationSpec = if (motion.reduced) motion.tween(0) else motion.spring(dampingRatio = 0.52f, stiffness = 440f),
         label = "liquidPillPress"
     )
 
-    SideEffect {
-        if (coordinator != null) {
-            if (isPressed && enabled) {
-                coordinator.activeIndex = slotIndex
-                coordinator.activePressProgress = pressProgress
-            } else if (coordinator.activeIndex == slotIndex && pressProgress <= 0.01f) {
-                coordinator.activeIndex = -1
-                coordinator.activePressProgress = 0f
-            }
-        }
-    }
+    val pressProgress by pressState
+    CoordinateGlassPress(coordinator, slotIndex, pressState, isPressed && enabled && !motion.reduced)
 
-    val interactiveHighlight = remember(scope) {
+    val interactiveHighlight = remember(scope, motion.reduced) {
         InteractiveHighlight(
             animationScope = scope,
             reduceMotion = { motion.reduced }
@@ -165,12 +177,16 @@ internal fun LiquidGlassPillButton(
 
     val opaqueFallback = settings.reduceTransparency
     val glassAlpha = ((if (!isDark) 0.56f else 0.44f) * settings.glassOpacity).coerceIn(0.28f, 0.86f)
-    val surfaceFill = when {
-        destructive && prominent -> destructiveRed.copy(alpha = if (opaqueFallback) 0.96f else 0.90f)
-        prominent -> theme.textPrimary.copy(alpha = if (opaqueFallback) 0.96f else 0.90f)
-        opaqueFallback -> if (!isDark) Color(0xFFF2F2F7).copy(alpha = 0.94f) else Color(0xFF1C1C22).copy(alpha = 0.94f)
+    val baseFill = when {
+        destructive && prominent -> destructiveRed.copy(alpha = if (opaqueFallback) 1f else 0.90f)
+        prominent -> theme.textPrimary.copy(alpha = if (opaqueFallback) 1f else 0.90f)
+        opaqueFallback -> if (!isDark) Color(0xFFF2F2F7) else Color(0xFF1C1C22)
         else -> if (!isDark) Color.White.copy(alpha = glassAlpha) else Color(0xFF15151B).copy(alpha = glassAlpha)
     }
+
+    val surfaceFill = if (motion.reduced && isPressed && enabled) {
+        androidx.compose.ui.graphics.lerp(baseFill, foregroundColor, 0.16f)
+    } else baseFill
 
     Row(
         modifier = modifier
@@ -256,8 +272,8 @@ internal fun LiquidGlassPillButton(
 
                                     val maxDragScale = 6f.dp.toPx() / h
                                     val angle = atan2(offset.y, offset.x)
-                                    val stretchX = maxDragScale * abs(cos(angle) * offset.x / size.maxDimension) * (w / h).fastCoerceAtMost(1f)
-                                    val stretchY = maxDragScale * abs(sin(angle) * offset.y / size.maxDimension) * (h / w).fastCoerceAtMost(1f)
+                                    val stretchX = maxDragScale * tanh(abs(cos(angle) * offset.x / size.maxDimension)) * (w / h).fastCoerceAtMost(1f)
+                                    val stretchY = maxDragScale * tanh(abs(sin(angle) * offset.y / size.maxDimension)) * (h / w).fastCoerceAtMost(1f)
                                     // Volume-preserving jelly feel: stretching along X subtly compresses Y
                                     scaleX = swell + stretchX - stretchY * 0.28f
                                     scaleY = swell + stretchY - stretchX * 0.28f
@@ -273,13 +289,13 @@ internal fun LiquidGlassPillButton(
             .then(if (prominent && !opaqueFallback) Modifier.background(surfaceFill, ContinuousCapsule) else Modifier)
             .clickable(
                 interactionSource = interactionSource,
-                indication = if (opaqueFallback) LocalIndication.current else null,
+                indication = if (opaqueFallback && !motion.reduced) LocalIndication.current else null,
                 enabled = enabled,
                 role = Role.Button,
                 onClick = onClick
             )
             .then(
-                if (!opaqueFallback && enabled) {
+                if (!opaqueFallback && enabled && !motion.reduced) {
                     Modifier
                         .then(interactiveHighlight.modifier)
                         .then(interactiveHighlight.gestureModifier)
@@ -345,25 +361,16 @@ internal fun LiquidMorphingIconButton(
 
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
-    val pressProgress by animateFloatAsState(
+    val pressState = animateFloatAsState(
         targetValue = if (isPressed && enabled && !motion.reduced) 1f else 0f,
         animationSpec = if (motion.reduced) motion.tween(0) else motion.spring(dampingRatio = 0.48f, stiffness = 430f),
         label = "liquidIconJellyPress"
     )
 
-    SideEffect {
-        if (coordinator != null) {
-            if (isPressed && enabled) {
-                coordinator.activeIndex = slotIndex
-                coordinator.activePressProgress = pressProgress
-            } else if (coordinator.activeIndex == slotIndex && pressProgress <= 0.01f) {
-                coordinator.activeIndex = -1
-                coordinator.activePressProgress = 0f
-            }
-        }
-    }
+    val pressProgress by pressState
+    CoordinateGlassPress(coordinator, slotIndex, pressState, isPressed && enabled && !motion.reduced)
 
-    val interactiveHighlight = remember(scope) {
+    val interactiveHighlight = remember(scope, motion.reduced) {
         InteractiveHighlight(
             animationScope = scope,
             reduceMotion = { motion.reduced }
@@ -371,7 +378,12 @@ internal fun LiquidMorphingIconButton(
     }
 
     val hostProgress = { if (menuId != null) menuHost?.progressForMenu(menuId) ?: 0f else 0f }
-    fun morphAlpha() = (1f - (hostProgress() / 0.36f)).coerceIn(0f, 1f)
+    fun morphAlpha(): Float {
+        val progress = (hostProgress() / 0.36f).coerceIn(0f, 1f)
+        // An opaque trigger has no glass highlight to carry its silhouette.
+        // Keep its glyph readable early on, with the same handoff to the menu.
+        return if (settings.reduceTransparency) 1f - progress * progress else 1f - progress
+    }
     fun morphScale() = lerp(1f, 0.86f, (hostProgress() / 0.45f).coerceIn(0f, 1f))
 
     val opaqueFallback = settings.reduceTransparency
@@ -386,11 +398,15 @@ internal fun LiquidMorphingIconButton(
         .copy(alpha = if (enabled) 1f else 0.42f)
 
     val glassAlpha = ((if (!isDark) 0.54f else 0.40f) * settings.glassOpacity).coerceIn(0.24f, 0.85f)
-    val surfaceFill = if (opaqueFallback) {
+    val baseFill = if (opaqueFallback) {
         if (!isDark) Color(0xFFF2F2F7) else Color(0xFF1C1C22)
     } else {
         if (!isDark) Color.White.copy(alpha = glassAlpha) else Color(0xFF15151B).copy(alpha = glassAlpha)
     }
+
+    val surfaceFill = if (motion.reduced && isPressed && enabled) {
+        androidx.compose.ui.graphics.lerp(baseFill, resolvedTint, 0.16f)
+    } else baseFill
 
     var coordsRef by remember { mutableStateOf<LayoutCoordinates?>(null) }
 
@@ -420,14 +436,14 @@ internal fun LiquidMorphingIconButton(
             .trackMenuPress(menuHost, menuId)
             .combinedClickable(
                 interactionSource = interactionSource,
-                indication = if (opaqueFallback) LocalIndication.current else null,
+                indication = if (opaqueFallback && !motion.reduced) LocalIndication.current else null,
                 enabled = enabled, role = Role.Button,
                 onLongClickLabel = if (menuId != null) "Mostrar opções" else null,
                 onLongClick = if (menuId != null) ::activate else null,
                 onClick = ::activate
             )
             .then(
-                if (!opaqueFallback && enabled) {
+                if (!opaqueFallback && enabled && !motion.reduced) {
                     interactiveHighlight.gestureModifier
                 } else Modifier
             ),
@@ -529,8 +545,8 @@ internal fun LiquidMorphingIconButton(
 
                                             val maxDragScale = 6.5f.dp.toPx() / this.size.height
                                             val angle = atan2(offset.y, offset.x)
-                                            val stretchX = maxDragScale * abs(cos(angle) * offset.x / this.size.maxDimension)
-                                            val stretchY = maxDragScale * abs(sin(angle) * offset.y / this.size.maxDimension)
+                                            val stretchX = maxDragScale * tanh(abs(cos(angle) * offset.x / this.size.maxDimension))
+                                            val stretchY = maxDragScale * tanh(abs(sin(angle) * offset.y / this.size.maxDimension))
                                             scaleX = swell + stretchX - stretchY * 0.32f
                                             scaleY = swell + stretchY - stretchX * 0.32f
                                         }
@@ -541,7 +557,7 @@ internal fun LiquidMorphingIconButton(
                                 }
                             )
                             .clip(ContinuousCapsule)
-                            .then(if (enabled) interactiveHighlight.modifier else Modifier)
+                            .then(if (enabled && !motion.reduced) interactiveHighlight.modifier else Modifier)
                     }
                 ),
             contentAlignment = Alignment.Center

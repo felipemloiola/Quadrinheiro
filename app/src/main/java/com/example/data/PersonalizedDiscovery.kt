@@ -91,15 +91,17 @@ object PersonalizedDiscovery {
         favoriteUniverse: String,
         feedback: RecommendationFeedback = RecommendationFeedback()
     ): UserTasteProfile {
-        val reading = library.filter { it.status == ReadingStatus.READING }
+        val orderedLibrary = library.sortedWith(compareByDescending<ComicEntry> { it.favorite }
+            .thenByDescending { it.rating }.thenBy { it.id }.thenBy { it.externalId })
+        val reading = orderedLibrary.filter { it.status == ReadingStatus.READING }
             .map { SeriesSequenceEngine.inferBaseSeriesTitle(it) to SeriesSequenceEngine.inferIssueNumber(it) }
             .filter { it.first.isNotBlank() }
 
-        val read = library.filter { it.status == ReadingStatus.READ && (it.rating == 0f || it.rating > 2.0f || it.favorite) }
+        val read = orderedLibrary.filter { it.status == ReadingStatus.READ && (it.rating == 0f || it.rating > 2.0f || it.favorite) }
             .map { SeriesSequenceEngine.inferBaseSeriesTitle(it) to SeriesSequenceEngine.inferIssueNumber(it) }
             .filter { it.first.isNotBlank() }
 
-        val topAuthors = library.filter {
+        val topAuthors = orderedLibrary.filter {
             (it.rating == 0f || it.rating >= 3.5f || it.rereadCount > 0 || it.favorite || it.status == ReadingStatus.READING) &&
                 it.authors.isNotBlank()
         }
@@ -107,13 +109,13 @@ object PersonalizedDiscovery {
             .filter { it.isNotBlank() && it !in setOf("autor", "unknown", "varios") }
             .distinct()
 
-        val likedSeriesSet = library.filter {
+        val likedSeriesSet = orderedLibrary.filter {
             it.rating >= 3.5f || it.favorite || it.rereadCount > 0 || it.status == ReadingStatus.READING
         }.map { normalized(SeriesSequenceEngine.inferBaseSeriesTitle(it)) }.filter { it.isNotBlank() }.toSet()
 
         val topAuthorsNorm = topAuthors.map(::normalized).filter { it.isNotBlank() }.toSet()
 
-        val lowRatedEntries = library.filter { it.rating in 0.5f..2.0f && !it.favorite }
+        val lowRatedEntries = orderedLibrary.filter { it.rating in 0.5f..2.0f && !it.favorite }
         val dislikedSeries = lowRatedEntries
             .map { normalized(SeriesSequenceEngine.inferBaseSeriesTitle(it)) }
             .filter { it.isNotBlank() && it !in likedSeriesSet }
@@ -127,11 +129,11 @@ object PersonalizedDiscovery {
             settings.profileShowcaseDetails["comic:$id"]?.let(ProfileShowcase::restoreComic)
         }
         val explicitFavorites = settings.profileFavoriteComicIds.mapNotNull { id ->
-            library.firstOrNull { it.id == id || it.externalId == id } ?: snapshots.firstOrNull { it.id == id }
+            orderedLibrary.firstOrNull { it.id == id || it.externalId == id } ?: snapshots.firstOrNull { it.id == id }
         }
-        val allFavorites = (explicitFavorites + library.filter { it.favorite }).distinctBy(::workKey)
+        val allFavorites = (explicitFavorites + orderedLibrary.filter { it.favorite }).distinctBy(::workKey)
 
-        val wantToRead = library.filter { it.status == ReadingStatus.WANT_TO_READ }
+        val wantToRead = orderedLibrary.filter { it.status == ReadingStatus.WANT_TO_READ }
             .map { SeriesSequenceEngine.inferBaseSeriesTitle(it) }
             .filter { it.isNotBlank() }
             .distinct()
@@ -154,7 +156,7 @@ object PersonalizedDiscovery {
     }
 
     /**
-     * Calcula o fingerprint determinístico canônico v2 da conta, imune a mudanças de ordem da lista,
+     * Calcula o fingerprint determinístico canônico da conta, imune a mudanças de ordem da lista,
      * atualizações de currentPage, updatedAt, coverUrl ou flags de sync transitórias.
      */
     fun computeCanonicalTasteFingerprint(
@@ -163,25 +165,37 @@ object PersonalizedDiscovery {
         favoriteUniverse: String,
         feedback: RecommendationFeedback = RecommendationFeedback()
     ): String {
-        val sortedComics = library.sortedWith(
-            compareBy<ComicEntry> { it.id.ifBlank { it.externalId } }
-                .thenBy { it.externalId }
-        )
-        val comicsPart = sortedComics.joinToString(";") { c ->
-            val sortedAuthors = c.authors.split(',', ';', '/')
-                .map { normalized(it) }
-                .filter { it.isNotBlank() }
-                .sorted()
-                .joinToString(",")
-            val key = c.id.ifBlank { c.externalId }
-            "${key}|${c.status.name}|${c.rating}|${c.favorite}|${c.rereadCount}|${normalized(c.seriesName)}|${c.issueNumber}|${sortedAuthors}|${normalized(c.publisher)}"
+        fun encode(fields: Iterable<String>): String = fields.joinToString("") { it.length.toString() + ":" + it }
+        fun comicSignals(comic: ComicEntry): String = encode(listOf(
+            comic.id,
+            comic.externalId,
+            workKey(comic),
+            comic.isbn.filter { it.isDigit() || it.equals('X', true) }.uppercase(java.util.Locale.ROOT),
+            normalized(comic.displayTitle),
+            normalized(SeriesSequenceEngine.inferBaseSeriesTitle(comic)),
+            SeriesSequenceEngine.inferIssueNumber(comic).toString(),
+            normalized(SeriesSequenceEngine.extractPrimaryAuthor(comic.authors)),
+            normalized(comic.authors),
+            normalized(comic.publisher),
+            normalized(comic.genre),
+            normalized(comic.format),
+            comic.status.name,
+            comic.rating.toString(),
+            comic.favorite.toString(),
+            comic.rereadCount.toString()
+        ))
+        val comicsPart = encode(library.map(::comicSignals).sorted())
+        val favoriteComics = settings.profileFavoriteComicIds.filter(String::isNotBlank)
+        val externalFavorites = favoriteComics.mapNotNull { id ->
+            if (library.any { it.id == id || it.externalId == id }) null
+            else settings.profileShowcaseDetails["comic:$id"]
+                ?.let(ProfileShowcase::restoreComic)?.let(::comicSignals)
         }
-
-        val sortedFavComicIds = settings.profileFavoriteComicIds.map { it.trim() }.filter { it.isNotBlank() }.sorted().joinToString(",")
-        val sortedFavChars = settings.profileFavoriteCharacters.map { normalized(it) }.filter { it.isNotBlank() }.sorted().joinToString(",")
-        val cleanUniverse = normalized(favoriteUniverse)
-
-        val canonicalPayload = "v16|u:${cleanUniverse}|chars:${sortedFavChars}|comics:${sortedFavComicIds}|lib:${comicsPart}|feedback:${feedback.canonical()}"
+        val canonicalPayload = encode(listOf(
+            "v17", normalized(favoriteUniverse),
+            encode(settings.profileFavoriteCharacters.map(::normalized)),
+            encode(favoriteComics), encode(externalFavorites), comicsPart, feedback.canonical()
+        ))
         val md = MessageDigest.getInstance("SHA-256")
         val digest = md.digest(canonicalPayload.toByteArray(StandardCharsets.UTF_8))
         return digest.joinToString("") { "%02x".format(it) }
@@ -430,6 +444,29 @@ object PersonalizedDiscovery {
         }
 
         return (carouselList + expandedList + deferredList).take(48)
+    }
+
+    /** Apply the shelf limits after any presentation-time filtering or enrichment. */
+    fun carousel(items: List<RecommendedComic>): List<RecommendedComic> {
+        val series = mutableMapOf<String, Int>()
+        val authors = mutableMapOf<String, Int>()
+        val reasons = mutableMapOf<String, Int>()
+        val works = hashSetOf<String>()
+        return items.asSequence().filter { item ->
+            val comic = item.comic
+            val seriesKey = normalized(SeriesSequenceEngine.inferBaseSeriesTitle(comic).ifBlank { comic.title })
+            val author = normalized(SeriesSequenceEngine.extractPrimaryAuthor(comic.authors))
+            val reason = normalized(item.reasonLabel)
+            val work = SeriesSequenceEngine.canonicalDeduplicationKey(comic)
+            if (series.getOrDefault(seriesKey, 0) >= 2 ||
+                (author.isNotBlank() && authors.getOrDefault(author, 0) >= 3) ||
+                reasons.getOrDefault(reason, 0) >= 2 || !works.add(work)
+            ) return@filter false
+            series[seriesKey] = series.getOrDefault(seriesKey, 0) + 1
+            authors[author] = authors.getOrDefault(author, 0) + 1
+            reasons[reason] = reasons.getOrDefault(reason, 0) + 1
+            true
+        }.take(8).toList()
     }
 
     fun recommend(

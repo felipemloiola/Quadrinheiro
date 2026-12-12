@@ -10,7 +10,7 @@ import org.json.JSONObject
 data class CurationState(val owner: String = "", val lists: List<ComicList> = emptyList(),
     val feedback: RecommendationFeedback = RecommendationFeedback(), val loading: Boolean = false,
     val saving: Boolean = false, val error: String? = null, val ready: Boolean = false,
-    val localOnly: Boolean = false)
+    val localOnly: Boolean = false, val conflictListId: String? = null)
 
 class CurationController internal constructor(context: Context, private val scope: CoroutineScope,
     private val currentOwner: () -> String, private val onFeedbackChanged: () -> Unit,
@@ -75,8 +75,34 @@ class CurationController internal constructor(context: Context, private val scop
             }
         }
     }
-    suspend fun save(list: ComicList, owner: String = state.value.owner): Boolean =
-        if(owner!=currentOwner()) false else mutate(list = list,expectedOwner=owner)
+    suspend fun save(list: ComicList, owner: String = state.value.owner, recordDraft: Boolean = !list.deleted): Boolean =
+        if(owner!=currentOwner()) false else mutate(list = list,expectedOwner=owner,recordDraft=recordDraft)
+    suspend fun addComic(listId: String, comic: ListComic, owner: String): ComicList? =
+        scope.async {
+            suspend fun add(): ComicList? {
+                val current = state.value
+                if (current.owner != owner || currentOwner() != owner || !current.ready || current.loading || current.saving) return null
+                val list = current.lists.firstOrNull { it.id == listId && !it.deleted }
+                if (list == null) {
+                    mutable.value = current.copy(error = "Esta lista já não está disponível na sua conta.")
+                    return null
+                }
+                if (list.items.any { it.key == comic.key }) return list
+                if (list.items.size >= 200) {
+                    mutable.value = current.copy(error = "Esta lista atingiu o limite de 200 HQs.")
+                    return null
+                }
+                val updated = list.copy(items = list.items + comic)
+                if (!mutateOwned(updated, null, owner, recordDraft = false)) return null
+                return state.value.takeIf { it.owner == owner }?.lists?.firstOrNull { it.id == listId }
+            }
+            add() ?: if (state.value.owner == owner && state.value.conflictListId == listId) {
+                load(force = true)
+                loadJob?.join()
+                add()
+            } else null
+        }.await()
+
     suspend fun feedback(comic: ComicEntry, action: String): Boolean {
         if(mutable.value.owner!=currentOwner()) { activate(); return false }
         val ref=ListComic.from(comic)
@@ -94,26 +120,30 @@ class CurationController internal constructor(context: Context, private val scop
     // A dismissed/rotated editor must not cancel an acknowledged user action or strand saving=true.
     // The ViewModel owns the operation; cancelling an awaiter does not cancel this Deferred.
     private suspend fun mutate(list: ComicList?=null, feedback: RecommendationFeedback?=null,
-        expectedOwner: String=currentOwner()): Boolean = scope.async {mutateOwned(list,feedback,expectedOwner)}.await()
-    private suspend fun mutateOwned(list: ComicList?, feedback: RecommendationFeedback?, expectedOwner: String): Boolean {
+        expectedOwner: String=currentOwner(), recordDraft: Boolean = true): Boolean =
+        scope.async {mutateOwned(list,feedback,expectedOwner,recordDraft)}.await()
+    private suspend fun mutateOwned(list: ComicList?, feedback: RecommendationFeedback?, expectedOwner: String,
+        recordDraft: Boolean = true): Boolean {
         activate()
         val old=mutable.value; val uid=old.owner; val token=generation
         if(!loaded || old.saving || old.loading || uid!=expectedOwner || uid!=currentOwner() || uid=="local_default") return false
-        mutable.value=old.copy(saving=true,error=null)
+        mutable.value=old.copy(saving=true,error=null,conflictListId=null)
         return try {
             require(!old.localOnly || list?.isPublic!=true) {"Use uma conta Google para publicar. Suas listas locais permanecem privadas."}
             var cacheIssue=false
             val next=withContext(Dispatchers.IO) {
                 val lists=if(list==null) old.lists else (old.lists.filterNot { it.id==list.id }+list.copy(revision=list.revision+1))
                 require(lists.count {!it.deleted}<=100 && lists.size<=2100) { "Limite de listas atingido. Exclua uma lista ativa antes de criar outra." }
-                list?.let { CurationCodec.encode(it); storage.saveDraft(uid,it) }
+                list?.let {
+                    CurationCodec.encode(it)
+                    if (recordDraft) storage.saveDraft(uid,it)
+                    val previous = old.lists.firstOrNull { current -> current.id == it.id }
+                    if ((previous?.revision ?: 0L) != it.revision || previous?.deleted == true) throw CurationConflict()
+                }
                 feedback?.let { CurationCodec.encode(it) }
                 if(!old.localOnly) {
                     if(list!=null) cloud.saveList(uid,list)
                     if(feedback!=null) cloud.saveFeedback(uid,feedback)
-                } else if(list!=null) {
-                    val previous=old.lists.firstOrNull { it.id==list.id }
-                    if((previous?.revision ?: 0)!=list.revision || previous?.deleted==true) throw CurationConflict()
                 } else if(feedback!=null && feedback.revision!=old.feedback.revision) {
                     throw CurationConflict()
                 }
@@ -122,7 +152,9 @@ class CurationController internal constructor(context: Context, private val scop
                         if(old.localOnly) throw e
                         cacheIssue=true // The server acknowledged the write. Never report it as unsaved or hide the new revision.
                     }
-                    if(list!=null) storage.clearDraft(uid,list.id)
+                    if(list!=null && (recordDraft || list.deleted)) {
+                        if (runCatching { storage.clearDraft(uid,list.id) }.isFailure) cacheIssue = true
+                    }
                 }
             }
             if(token==generation && currentOwner()==uid) {
@@ -135,10 +167,13 @@ class CurationController internal constructor(context: Context, private val scop
         catch(e: Exception) {
             if(token==generation && currentOwner()==uid) {
                 val conflict=generateSequence<Throwable>(e) { it.cause }.any { it is CurationConflict }
-                mutable.value=old.copy(error=when {
-                    conflict -> "Alterado em outro aparelho. Recarregue; seu rascunho está preservado."
+                if (conflict) loaded = false
+                mutable.value=old.copy(ready = old.ready && !conflict, conflictListId = list?.id?.takeIf { conflict }, error=when {
+                    conflict && recordDraft && list != null -> "A lista mudou em outro aparelho. Recarregue para comparar com seu rascunho."
+                    conflict -> "Os dados mudaram em outro aparelho. Recarregue e tente novamente."
                     e is IllegalArgumentException -> e.message ?: "Verifique os limites da lista."
-                    else -> "Não foi possível salvar. Seu rascunho foi preservado; tente novamente."
+                    recordDraft && list != null -> "Não foi possível salvar. Tente novamente."
+                    else -> "Não foi possível confirmar a alteração. Tente novamente."
                 })
             }
             false
@@ -147,9 +182,14 @@ class CurationController internal constructor(context: Context, private val scop
     suspend fun draft(): ComicList? = withContext(Dispatchers.IO) { storage.draft(currentOwner()) }
     internal fun isReady(uid: String) = localReady && mutable.value.owner==uid
     internal suspend fun awaitLocal() = withContext(Dispatchers.Main.immediate) {activate();localJob?.join()}
-    suspend fun drafts(): List<ComicList> = withContext(Dispatchers.IO) {storage.drafts(currentOwner())}
+    suspend fun drafts(): List<ComicList> {
+        val owner = currentOwner()
+        return withContext(Dispatchers.IO) {
+            storage.drafts(owner).takeIf { currentOwner() == owner }.orEmpty()
+        }
+    }
     suspend fun discardDraft(id: String, owner: String): Boolean = withContext(Dispatchers.IO) {
-        if(owner!=currentOwner()) false else {storage.clearDraft(owner,id);true}
+        owner == currentOwner() && runCatching { storage.clearDraft(owner,id) }.isSuccess
     }
     suspend fun preserveDraft(list: ComicList, owner: String = state.value.owner): Boolean {
         if(owner!=currentOwner()) return false

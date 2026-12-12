@@ -359,6 +359,10 @@ fun QuadrinheiroApp(
         name = "Convidado", handle = "", bio = "", favoriteUniverse = "",
         avatarUrl = "", avatarPreset = "theme", showGoalOnHome = false
     ) else storedProfile
+    val editorProfile = if (authUiState == AuthUiState.Guest) profile.copy(
+        favoriteUniverse = storedProfile.favoriteUniverse,
+        showGoalOnHome = storedProfile.showGoalOnHome
+    ) else profile
     val appSettings by viewModel.appSettings.collectAsStateWithLifecycle()
     val motion by rememberUpdatedState(com.example.ui.theme.AppMotion(appSettings.reduceMotion))
 
@@ -735,7 +739,8 @@ fun QuadrinheiroApp(
                             val activePage = com.example.ui.components.AppPage(activeTab, settingsSubPage, settingsParentPage, isStatisticsOpen)
                             com.example.ui.components.AppPageTransition(
                                 page = activePage,
-                                backEnabled = socialShareRequest == null && selectedComic == null && infoModalComic == null &&
+                                backEnabled = !(activeTab == "settings" && settingsSubPage == "profile") &&
+                                    socialShareRequest == null && selectedComic == null && infoModalComic == null &&
                                     !showManualModal && !isSidebarOpen && !(activeTab == "shelf" && shelfSection != "shelf"),
                                 backPage = if (activeTab == "shelf" && shelfOpenedFromRecent) {
                                     com.example.ui.components.AppPage("home", null, null, false)
@@ -930,7 +935,9 @@ fun QuadrinheiroApp(
                                                 onEditProfile = { viewModel.switchMainTab("settings"); viewModel.openSettingsCategory("profile") },
                                                 onUpdateShowcase = { ids, characters, details -> viewModel.updateSettings { it.copy(profileFavoriteComicIds = ids, profileFavoriteCharacters = characters, profileShowcaseDetails = details) } },
                                                 onHandleChange = viewModel::onHandleInputChanged, handleFeedback = usernameVerificationState.message,
-                                                onCommitProfile = { next, banner -> viewModel.updateProfile { next }; viewModel.updateSettings { it.copy(profileBannerUrl = banner) } },
+                                                onCommitProfile = viewModel::commitProfileDraft,
+                                                editorProfile = editorProfile,
+                                                handleCheckUnavailable = usernameVerificationState.status == com.example.model.UsernameAvailabilityStatus.UNAVAILABLE,
                                                 onComic = { viewModel.openInfoSynopsisModal(it) },
                                                 onStatistics = { viewModel.openReadingStatistics() }
                                             )
@@ -944,7 +951,7 @@ fun QuadrinheiroApp(
                                     "settings" -> SettingsTabScreen(
                                         viewModel = viewModel,
                                         comics = comics,
-                                        profile = profile,
+                                        profile = if (settingsSubPage == "profile") editorProfile else profile,
                                         appSettings = appSettings,
                                         settingsSubPage = settingsSubPage,
                                         settingsParentPage = settingsParentPage,

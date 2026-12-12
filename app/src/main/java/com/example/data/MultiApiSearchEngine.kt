@@ -62,23 +62,44 @@ open class MultiApiSearchEngine {
         }
     }
 
-    private val cache = object : LinkedHashMap<String, List<ComicEntry>>(48, .75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<ComicEntry>>?) = size > 48
+    enum class SearchCoverage { COMPLETE, PARTIAL, UNAVAILABLE }
+
+    private data class SearchSnapshot(
+        val items: List<ComicEntry>,
+        val pendingSources: Set<Pair<String, String>>,
+        val savedAt: Long
+    )
+
+    private val cache = object : LinkedHashMap<String, SearchSnapshot>(48, .75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, SearchSnapshot>?) = size > 48
     }
-    /**
-     * Chave de cache que distingue idioma, provedor e capas HD. Antes o prefixo era descartado
-     * na leitura, então trocar de idioma/provedor reaproveitava resultados de outra configuração.
-     */
-    fun searchCacheKey(query: String, searchLanguage: String, provider: String, hdCovers: Boolean): String {
-        val countryCode = if (searchLanguage == "PT") "BR" else "US"
-        return "$provider:$countryCode:hd$hdCovers:${query.trim()}".lowercase()
-    }
-    fun getCached(key: String): List<ComicEntry>? {
-        val match = Regex("^(multi|books|comics|manga):(br|us):hd(true|false):(.*)$", RegexOption.IGNORE_CASE).matchEntire(key.trim())
-        val resolved = if (match == null) searchCacheKey(key, "ALL", "MULTI", true) else "${match.groupValues[1].lowercase()}:${match.groupValues[2].lowercase()}:hd${match.groupValues[3].lowercase()}:${match.groupValues[4].trim().lowercase()}"
+    @Suppress("UNUSED_PARAMETER")
+    fun searchCacheKey(query: String, searchLanguage: String, provider: String, hdCovers: Boolean): String =
+        (provider + ":" + searchLanguage + ":" + query.trim().take(100)).lowercase(Locale.ROOT)
+
+    fun getCached(key: String, hdCovers: Boolean = true): List<ComicEntry>? {
+        val resolved = if (key.count { it == ':' } >= 2) key else searchCacheKey(key, "ALL", "MULTI", true)
         return synchronized(cache) { cache[resolved] }
+            ?.takeIf { it.pendingSources.isEmpty() }?.items?.map { AdditionalCatalogSources.coverVariant(it, hdCovers) }
     }
-    fun updateCachedComicTranslation(comic: ComicEntry) { synchronized(cache) { cache.keys.toList().forEach { key -> cache[key] = cache[key].orEmpty().map { if (it.id == comic.id) comic else it } } } }
+
+    fun updateCachedComicTranslation(comic: ComicEntry) {
+        synchronized(cache) {
+            cache.entries.forEach { entry ->
+                val current = entry.value
+                entry.setValue(current.copy(items = current.items.map {
+                    if (it.id == comic.id) comic.copy(coverUrl = it.coverUrl) else it
+                }))
+            }
+        }
+    }
+
+    internal open fun searchCandidates(
+        query: String,
+        provider: String,
+        coverage: (SearchCoverage) -> Unit
+    ): Flow<List<ComicEntry>> = search(query, "PT", provider, true, reportUnavailable = false, coverage = coverage)
+
     suspend fun resolveBestCoverUrl(title: String, authors: String = ""): String {
         val key = PortugueseComicTranslator.canonicalWorkKey(title)
         return try { ComicVineCatalog.search(title).items.firstOrNull { PortugueseComicTranslator.canonicalWorkKey(it.displayTitle) == key }?.coverUrl.orEmpty() }
@@ -104,44 +125,74 @@ open class MultiApiSearchEngine {
 
     private fun search(
         query: String, searchLanguage: String, provider: String, hdCovers: Boolean, reportUnavailable: Boolean,
-        groupWorks: Boolean = true
+        groupWorks: Boolean = true,
+        coverage: (SearchCoverage) -> Unit = {}
     ): Flow<List<ComicEntry>> = channelFlow {
         val literal = query.trim().take(100)
-        if (literal.length < 2) { send(emptyList()); return@channelFlow }
+        if (literal.length < 2) { coverage(SearchCoverage.COMPLETE); send(emptyList()); return@channelFlow }
         val key = searchCacheKey(literal, searchLanguage, provider, hdCovers) + if (groupWorks) "" else "|editions"
         val saved = synchronized(cache) { cache[key] }
-        if (saved != null) { send(saved); return@channelFlow }
+        fun coverVariants(items: List<ComicEntry>) = items.map { AdditionalCatalogSources.coverVariant(it, hdCovers) }
+        if (saved != null) {
+            send(coverVariants(saved.items))
+            if (saved.pendingSources.isEmpty() || System.nanoTime() - saved.savedAt < TimeUnit.SECONDS.toNanos(45)) {
+                coverage(if (saved.pendingSources.isEmpty()) SearchCoverage.COMPLETE else SearchCoverage.PARTIAL)
+                return@channelFlow
+            }
+        }
         val variants = CatalogSearchPolicy.searchTerms(literal, ModernCatalog.current.map { it.displayTitle }).take(3)
         val mutex = Mutex(); val providers = Semaphore(4)
-        var pool = emptyList<ComicEntry>()
-        var emitted = emptyList<ComicEntry>()
+        var pool = saved?.items.orEmpty()
+        var emitted = pool
+        val pending = saved?.pendingSources.orEmpty().toMutableSet()
+        if (saved == null) {
+            AdditionalCatalogSources.enabledSources(provider, searchLanguage).forEach { source ->
+                val terms = if (source in setOf("apple-br", "google-pt")) variants.take(2) else variants
+                pending.addAll(terms.map { source to it })
+            }
+        }
+        val requested = pending.toSet()
         var sourceAnswered = false
-        suspend fun accept(batch: List<ComicEntry>) {
+        suspend fun accept(source: String, term: String, batch: List<ComicEntry>) {
             mutex.withLock {
                 sourceAnswered = true
+                pending.remove(source to term)
                 if (batch.isEmpty()) return
                 pool = CatalogSearchPolicy.unique(pool + batch.filter(PortugueseSearchPolicy::accepts).map(AdditionalCatalogSources::localize)).take(120)
                 val ranked = CatalogSearchPolicy.ranked(pool, variants, searchLanguage, groupWorks)
                 emitted = (if (groupWorks) CatalogWorkIdentity.preferred(ranked) else ranked).take(60)
                 if (groupWorks) ModernCatalog.accept(emitted)
-                send(emitted)
+                send(coverVariants(emitted))
             }
         }
         supervisorScope {
-            AdditionalCatalogSources.enabledSources(provider, searchLanguage).forEach { source -> launch(Dispatchers.IO) {
-                val sourceTerms = if (source in setOf("apple-br", "google-pt")) variants.take(2) else variants
+            requested.groupBy({ it.first }, { it.second }).forEach { (source, sourceTerms) -> launch(Dispatchers.IO) {
                 for (term in sourceTerms) providers.withPermit {
-                    try { withTimeoutOrNull(5500L) { AdditionalCatalogSources.load(source, term, searchLanguage, page = 0) }?.let { accept(it) } }
+                    try { withTimeoutOrNull(5500L) { AdditionalCatalogSources.load(source, term, searchLanguage, page = 0) }?.let { accept(source, term, it) } }
                     catch (cancel: CancellationException) { throw cancel } catch (_: Exception) { }
                 }
             } }
         }
-        if (reportUnavailable && !sourceAnswered) throw java.io.IOException("Catálogo indisponível")
-        if (emitted.isEmpty()) send(emptyList()) else synchronized(cache) { cache[key] = emitted }
+        val status = when {
+            pending.isEmpty() -> SearchCoverage.COMPLETE
+            sourceAnswered || emitted.isNotEmpty() -> SearchCoverage.PARTIAL
+            else -> SearchCoverage.UNAVAILABLE
+        }
+        coverage(status)
+        if (reportUnavailable && emitted.isEmpty() && status != SearchCoverage.COMPLETE) {
+            throw java.io.IOException("Catálogo indisponível")
+        }
+        if (emitted.isNotEmpty() || status == SearchCoverage.COMPLETE) synchronized(cache) {
+            if (pending.isEmpty() || cache[key]?.pendingSources?.isEmpty() != true) {
+                cache[key] = SearchSnapshot(emitted, pending.toSet(), System.nanoTime())
+            }
+        }
+        if (emitted.isEmpty()) send(emptyList())
     }
-    data class CatalogPage(val items: List<ComicEntry>, val hasMore: Boolean)
+    data class CatalogPage(val items: List<ComicEntry>, val hasMore: Boolean, val primaryAnswered: Boolean = true)
     suspend fun fetchCatalogPage(page: Int, favoriteUniverse: String): CatalogPage {
-        val primary = runCatching { ComicVineCatalog.catalog(page) }.getOrNull()
+        val primary = try { ComicVineCatalog.catalog(page) }
+        catch (cancel: CancellationException) { throw cancel } catch (_: Exception) { null }
         val extraTopic = when {
             favoriteUniverse.contains("Marvel", ignoreCase = true) -> "Spider-Man"
             favoriteUniverse.contains("Mangá", ignoreCase = true) -> "Manga"
@@ -149,12 +200,12 @@ open class MultiApiSearchEngine {
             else -> "Batman"
         }
         val extra = if (page <= 2) {
-            runCatching { withTimeoutOrNull(3500L) { PortugueseBookSources.googlePortuguese(extraTopic, page = page).map(AdditionalCatalogSources::localize) } }
-                .getOrNull().orEmpty()
+            try { withTimeoutOrNull(3500L) { PortugueseBookSources.googlePortuguese(extraTopic, page = page).map(AdditionalCatalogSources::localize) }.orEmpty() }
+            catch (cancel: CancellationException) { throw cancel } catch (_: Exception) { emptyList() }
         } else emptyList()
         val combined = CatalogWorkIdentity.preferred(CatalogSearchPolicy.unique(((primary?.items.orEmpty().map(AdditionalCatalogSources::localize)) + extra).filter(PortugueseSearchPolicy::accepts)))
-        val hasMore = (primary?.hasMore == true) || extra.isNotEmpty()
-        return CatalogPage(combined, hasMore).also { ModernCatalog.accept(it.items) }
+        val hasMore = primary?.hasMore ?: true
+        return CatalogPage(combined, hasMore, primaryAnswered = primary != null).also { ModernCatalog.accept(it.items) }
     }
     suspend fun runOnlineApiDiagnostics(): ApiDiagnosticsReport {
         val start = System.currentTimeMillis()

@@ -1,12 +1,15 @@
 package com.example.data
 
 import android.content.Context
+import android.os.Build
+import android.os.Trace
 import android.util.AtomicFile
 import com.example.model.ComicEntry
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -21,16 +24,43 @@ import org.json.JSONObject
 import java.io.File
 import kotlin.coroutines.coroutineContext
 
-internal enum class EditorialShelfStatus { Loading, Ready, Empty, Failed }
+internal enum class EditorialShelfStatus { Loading, Ready, Partial, Empty, Failed }
 
 internal enum class EditorialPageResult { Advanced, Exhausted, Retry }
 
 internal interface ExploreEditorialSource {
     val titles: List<String>
     val shelves: StateFlow<Map<String, List<ComicEntry>>>
+    fun currentPage(shelfTitle: String): Int = 0
+    fun isExhausted(shelfTitle: String): Boolean = false
     val shelfStatuses: StateFlow<Map<String, EditorialShelfStatus>>
     suspend fun load(context: Context, retryShelf: String? = null)
     suspend fun loadMoreForShelf(context: Context, shelfTitle: String, page: Int): EditorialPageResult
+}
+
+/** Runs a bounded batch and delivers completed entries to one reducer. */
+internal suspend fun <Seed, Entry : Any> publishEditorialWave(
+    seeds: List<Seed>,
+    fetch: suspend (Seed, suspend (Entry) -> Unit) -> Boolean,
+    publish: suspend (Entry) -> Unit
+): Boolean = coroutineScope {
+    data class Event<T>(val entry: T? = null, val answered: Boolean? = null)
+    val results = Channel<Event<Entry>>(seeds.size * 2)
+    for (seed in seeds) launch {
+        val answered = fetch(seed) { results.send(Event(entry = it)) }
+        results.send(Event(answered = answered))
+    }
+    var completed = 0
+    var allAnswered = true
+    while (completed < seeds.size) {
+        val event = results.receive()
+        event.entry?.let { publish(it) }
+        event.answered?.let {
+            completed++
+            allAnswered = allAnswered && it
+        }
+    }
+    allAnswered
 }
 
 /** Editorial queries are independent from search/catalog pagination and personal taste. */
@@ -138,9 +168,20 @@ internal object EditorialDiscovery : ExploreEditorialSource {
     override val shelves = mutable.asStateFlow()
     private val statuses = MutableStateFlow(titles.associateWith { EditorialShelfStatus.Loading })
     override val shelfStatuses = statuses.asStateFlow()
-    private val loadMutex = Mutex()
     private val mutex = Mutex()
-    private var attempted = false
+    private val traceIds = java.util.concurrent.atomic.AtomicInteger()
+    private val permits = Semaphore(3)
+    private val engine = MultiApiSearchEngine()
+    private val inFlight = mutableMapOf<String, CompletableDeferred<Unit>>()
+    private val attempted = mutableSetOf<String>()
+    private var restored = false
+    private val nextPages = java.util.concurrent.ConcurrentHashMap<String, Int>()
+    private val pageLocks = titles.associateWith { Mutex() }
+
+    override fun currentPage(shelfTitle: String): Int = nextPages[shelfTitle] ?: 0
+
+    override fun isExhausted(shelfTitle: String): Boolean =
+        currentPage(shelfTitle) >= (paginationQueries[shelfTitle]?.size ?: 0) * 2
 
     private val originalTitles = mapOf(
         "Batman: O Longo Dia das Bruxas" to "Batman The Long Halloween",
@@ -218,16 +259,17 @@ internal object EditorialDiscovery : ExploreEditorialSource {
     private fun persistCache(file: AtomicFile) {
         runCatching {
             val json = JSONObject()
+            val persistedPages = JSONObject()
             mutable.value.forEach { (key, comics) ->
-                json.put(
-                    key,
-                    PersonalizedDiscovery.encodeRecommendationsWithByteBudget(
-                        comics.map { RecommendedComic(it, "Seleção editorial", 1, "EDITORIAL") },
-                        maxItems = 24,
-                        maxBytesUtf8 = 56 * 1024
-                    )
+                val encoded = PersonalizedDiscovery.encodeRecommendationsWithByteBudget(
+                    comics.map { RecommendedComic(it, "Seleção editorial", 1, "EDITORIAL") },
+                    maxItems = 48,
+                    maxBytesUtf8 = 56 * 1024
                 )
+                json.put(key, encoded)
+                if (org.json.JSONArray(encoded).length() == comics.size) persistedPages.put(key, currentPage(key))
             }
+            json.put("_pages", persistedPages)
             val payload = json.toString().toByteArray(Charsets.UTF_8)
             if (payload.size <= MAX_CACHE_BYTES) {
                 val output = file.startWrite()
@@ -237,105 +279,143 @@ internal object EditorialDiscovery : ExploreEditorialSource {
         }
     }
 
-    override suspend fun load(context: Context, retryShelf: String?) = loadMutex.withLock {
-        if (attempted && retryShelf == null) return@withLock
-        runCatching { File(context.filesDir, "discovery-editorial-v2.json").delete() }
+    override suspend fun load(context: Context, retryShelf: String?) {
         val file = AtomicFile(File(context.filesDir, "discovery-editorial-v3.json"))
         mutex.withLock {
-            if (mutable.value.isEmpty()) runCatching {
-                check(file.baseFile.length() <= MAX_CACHE_BYTES)
-                val bytes = file.openRead().use { it.readBytes() }
-                check(bytes.size <= MAX_CACHE_BYTES)
-                val json = JSONObject(String(bytes, Charsets.UTF_8))
-                mutable.value = selections.keys.associateWith { title ->
-                    PersonalizedDiscovery.decodeCachedRecommendations(json.optString(title)).map { it.comic }
+            if (!restored) {
+                restored = true
+                runCatching { File(context.filesDir, "discovery-editorial-v2.json").delete() }
+                runCatching {
+                    check(file.baseFile.length() <= MAX_CACHE_BYTES)
+                    val bytes = file.openRead().use { it.readBytes() }
+                    check(bytes.size <= MAX_CACHE_BYTES)
+                    val json = JSONObject(String(bytes, Charsets.UTF_8))
+                    val pages = json.optJSONObject("_pages")
+                    selections.keys.forEach { title ->
+                        pages?.optInt(title, 0)?.takeIf { it > 0 }?.let { nextPages[title] = it }
+                    }
+                    mutable.value = selections.keys.associateWith { title ->
+                        PersonalizedDiscovery.decodeCachedRecommendations(json.optString(title)).map { it.comic }
+                    }
                 }
             }
         }
-        val permits = Semaphore(3)
-        val engine = MultiApiSearchEngine()
         coroutineScope {
             for ((title, seeds) in selections) launch {
                 if (retryShelf != null && title != retryShelf) return@launch
-                val minSatisfied = minOf(10, (seeds.size * 3) / 4)
-                if (retryShelf == null && (mutable.value[title]?.size ?: 0) >= minSatisfied) {
-                    statuses.update { it + (title to EditorialShelfStatus.Ready) }
+                val reservation = CompletableDeferred<Unit>()
+                val previous = mutex.withLock {
+                    if (retryShelf == null && title in attempted) return@launch
+                    inFlight.putIfAbsent(title, reservation)
+                }
+                if (previous != null) {
+                    previous.await()
                     return@launch
                 }
-                statuses.update { it + (title to EditorialShelfStatus.Loading) }
-                val existingKeys = mutable.value[title].orEmpty()
-                    .map { PortugueseComicTranslator.canonicalWorkKey(it.displayTitle) }
-                    .toHashSet()
-                val pendingSeeds = seeds.filter { seed ->
-                    PortugueseComicTranslator.canonicalWorkKey(seed) !in existingKeys
-                }
-                var receivedAnswer = false
-                for (wave in pendingSeeds.chunked(6)) {
-                    coroutineScope {
-                        val requests = wave.map { seed -> async {
-                            permits.withPermit {
-                                var best: ComicEntry? = null
-                                var answered = false
-                                try {
-                                    answered = withTimeoutOrNull(9500) {
-                                        engine.searchForUser(
-                                            originalTitles[seed] ?: seed,
-                                            searchLanguage = "PT",
-                                            provider = "MULTI",
-                                            hdCovers = true
-                                        ).collect { batch ->
-                                            best = select(seed, listOfNotNull(best) + batch)
-                                        }
-                                        true
-                                    } == true
-                                } catch (cancel: CancellationException) { throw cancel }
-                                catch (_: Exception) { /* Other editorial selections remain usable. */ }
-                                best to answered
-                            }
-                        } }
-                        for (request in requests) {
-                            val (entry, answered) = request.await()
-                            receivedAnswer = receivedAnswer || answered
-                            if (entry != null) mutex.withLock {
-                                val current = mutable.value[title].orEmpty()
-                                val candidates = current + entry
-                                if (current.size < 48 &&
-                                    CatalogSearchPolicy.deduplicateByCanonicalWork(candidates, "PT").size > current.size
-                                ) {
-                                    mutable.value = mutable.value + (title to candidates)
+                val traceId = traceIds.incrementAndGet()
+                if (Build.VERSION.SDK_INT >= 29) Trace.beginAsyncSection("Editorial shelf load", traceId)
+                try {
+                    val minSatisfied = minOf(10, (seeds.size * 3) / 4)
+                    if (retryShelf == null && (mutable.value[title]?.size ?: 0) >= minSatisfied) {
+                        statuses.update { it + (title to EditorialShelfStatus.Ready) }
+                        mutex.withLock { attempted.add(title) }
+                        return@launch
+                    }
+                    statuses.update { it + (title to EditorialShelfStatus.Loading) }
+                    val existingKeys = mutable.value[title].orEmpty()
+                        .map { PortugueseComicTranslator.canonicalWorkKey(it.displayTitle) }
+                        .toHashSet()
+                    val pendingSeeds = seeds.filter { seed ->
+                        PortugueseComicTranslator.canonicalWorkKey(seed) !in existingKeys
+                    }
+                    var allAnswered = true
+                    for (wave in pendingSeeds.chunked(6)) {
+                        val answered = publishEditorialWave(
+                            wave,
+                            fetch = { seed, publish ->
+                                permits.withPermit {
+                                    var published = false
+                                    try {
+                                        withTimeoutOrNull(9500) {
+                                            engine.searchForUser(
+                                                originalTitles[seed] ?: seed,
+                                                searchLanguage = "PT",
+                                                provider = "MULTI",
+                                                hdCovers = true
+                                            ).collect { batch ->
+                                                if (!published) select(seed, batch)?.let {
+                                                    publish(it)
+                                                    published = true
+                                                }
+                                            }
+                                            true
+                                        } == true
+                                    } catch (cancel: CancellationException) { throw cancel }
+                                    catch (_: Exception) { false }
+                                }
+                            },
+                            publish = { entry: ComicEntry ->
+                                mutex.withLock {
+                                    val current = mutable.value[title].orEmpty()
+                                    val candidates = current + entry
+                                    if (current.size < 48 &&
+                                        CatalogSearchPolicy.deduplicateByCanonicalWork(candidates, "PT").size > current.size
+                                    ) {
+                                        Trace.beginSection("Editorial entry publish")
+                                        try { mutable.value = mutable.value + (title to candidates) }
+                                        finally { Trace.endSection() }
+                                    }
                                 }
                             }
-                        }
+                        )
+                        allAnswered = allAnswered && answered
+                    }
+                    val status = when {
+                        !mutable.value[title].isNullOrEmpty() ->
+                            if (allAnswered) EditorialShelfStatus.Ready else EditorialShelfStatus.Partial
+                        allAnswered -> EditorialShelfStatus.Empty
+                        else -> EditorialShelfStatus.Failed
+                    }
+                    statuses.update { it + (title to status) }
+                    mutex.withLock {
+                        attempted.add(title)
+                        if (!mutable.value[title].isNullOrEmpty()) persistCache(file)
+                    }
+                } finally {
+                    if (Build.VERSION.SDK_INT >= 29) Trace.endAsyncSection("Editorial shelf load", traceId)
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                        mutex.withLock { inFlight.remove(title) }
+                        reservation.complete(Unit)
                     }
                 }
-                val status = when {
-                    !mutable.value[title].isNullOrEmpty() -> EditorialShelfStatus.Ready
-                    receivedAnswer -> EditorialShelfStatus.Empty
-                    else -> EditorialShelfStatus.Failed
-                }
-                statuses.update { it + (title to status) }
-                if (status == EditorialShelfStatus.Ready) mutex.withLock { persistCache(file) }
             }
         }
-        if (retryShelf == null) attempted = true
     }
 
     /** Carrega página complementar sob demanda quando o leitor expande uma coleção editorial. */
     override suspend fun loadMoreForShelf(context: Context, shelfTitle: String, page: Int): EditorialPageResult {
+        val lock = pageLocks[shelfTitle] ?: return EditorialPageResult.Exhausted
+        return lock.withLock { fetchShelfPage(context, shelfTitle, page) }
+    }
+
+    private suspend fun fetchShelfPage(context: Context, shelfTitle: String, requestedPage: Int): EditorialPageResult {
         val queries = paginationQueries[shelfTitle] ?: return EditorialPageResult.Exhausted
+        val page = currentPage(shelfTitle)
+        if (requestedPage < page) return EditorialPageResult.Advanced
+        if (requestedPage > page) return EditorialPageResult.Retry
         val lastPage = queries.size * 2 - 1
-        if (page !in 0..lastPage) return EditorialPageResult.Exhausted
+        if (page !in 0..lastPage || mutable.value[shelfTitle].orEmpty().size >= 48) return EditorialPageResult.Exhausted
         val term = queries[page % queries.size]
         var fetched = emptyList<ComicEntry>()
         // Each cursor belongs to one source. A cached search cannot stand in for a failed next page.
         val answered = try {
             if (page < queries.size) {
-                val engine = MultiApiSearchEngine()
                 withTimeoutOrNull(8000) {
-                    engine.searchForUser(term, searchLanguage = "PT", provider = "MULTI", hdCovers = true).collect { batch ->
+                    var coverage = MultiApiSearchEngine.SearchCoverage.UNAVAILABLE
+                    engine.searchCandidates(term, "MULTI") { coverage = it }.collect { batch ->
                         if (batch.isNotEmpty()) fetched = batch
                     }
-                    true
+                    coverage == MultiApiSearchEngine.SearchCoverage.COMPLETE
                 } == true
             } else {
                 val extra = withTimeoutOrNull(5000) {
@@ -359,9 +439,13 @@ internal object EditorialDiscovery : ExploreEditorialSource {
             val merged = (current + additions).take(48)
             if (merged.size > current.size) {
                 mutable.value = mutable.value + (shelfTitle to merged)
+            }
+            if (answered) nextPages[shelfTitle] = page + 1
+            if (answered || merged.size > current.size) {
                 persistCache(AtomicFile(File(context.filesDir, "discovery-editorial-v3.json")))
             }
-            if (merged.size >= 48 || page == lastPage) EditorialPageResult.Exhausted else EditorialPageResult.Advanced
+            if (!answered) EditorialPageResult.Retry
+            else if (merged.size >= 48 || page == lastPage) EditorialPageResult.Exhausted else EditorialPageResult.Advanced
         }
     }
 }

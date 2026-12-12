@@ -28,6 +28,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -46,10 +47,12 @@ import kotlinx.coroutines.withContext
 @OptIn(ExperimentalLayoutApi::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 internal fun ProfileEditorScreen(profile: ReaderProfile, settings: AppSettings,
-    onBack: () -> Unit, onSave: (ReaderProfile, String) -> Unit,
+    onBack: () -> Unit, onSave: suspend (ReaderProfile, String) -> Boolean,
     onHandleChange: (String) -> Unit = {}, handleFeedback: String = "",
-    onEditFavorite: (Boolean, Int) -> Unit = { _, _ -> },
-    favoriteSlotModifier: @Composable (Boolean, Int) -> Modifier = { _, _ -> Modifier }) {
+    onEditFavorite: ((Boolean, Int) -> Unit)? = null,
+    favoriteSlotModifier: @Composable (Boolean, Int) -> Modifier = { _, _ -> Modifier },
+    handleCheckUnavailable: Boolean = false,
+    accountContent: (@Composable () -> Unit)? = null) {
     val theme = LocalIOS27Theme.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -62,6 +65,9 @@ internal fun ProfileEditorScreen(profile: ReaderProfile, settings: AppSettings,
     var daily by rememberSaveable { mutableStateOf(profile.dailyPagesGoal.toString()) }
     var avatar by rememberSaveable { mutableStateOf(profile.avatarUrl) }
     var banner by rememberSaveable { mutableStateOf(settings.profileBannerUrl) }
+    var showGoal by rememberSaveable { mutableStateOf(profile.showGoalOnHome) }
+    var saving by remember { mutableStateOf(false) }
+    var discardOpen by rememberSaveable { mutableStateOf(false) }
     var bannerSearchOpen by remember { mutableStateOf(false) }
     var bannerArtworkJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     var imageBusy by remember { mutableStateOf(false) }
@@ -92,7 +98,31 @@ internal fun ProfileEditorScreen(profile: ReaderProfile, settings: AppSettings,
             finally { imageBusy = false }
         }
     }
-    BackHandler(enabled = !com.example.ui.components.LocalPageBackManaged.current, onBack = onBack)
+    val draft = profile.copy(
+        name = name.trim(), handle = if (handle == profile.handle) profile.handle
+            else com.example.model.UsernameValidator.formatDisplayHandle(handle),
+        bio = bio.trim(), avatarUrl = avatar, avatarPreset = preset, favoriteUniverse = universe,
+        yearlyGoal = yearly.toIntOrNull()?.coerceIn(1, 1000) ?: profile.yearlyGoal,
+        dailyPagesGoal = daily.toIntOrNull()?.coerceIn(1, 2000) ?: profile.dailyPagesGoal,
+        showGoalOnHome = showGoal
+    )
+    val hasChanges = draft != profile || banner != settings.profileBannerUrl
+    val closeEditor: () -> Unit = {
+        onHandleChange(profile.handle)
+        onBack()
+    }
+    val requestClose: () -> Unit = {
+        if (!saving) {
+            if (hasChanges) discardOpen = true else closeEditor()
+        }
+    }
+    BackHandler(enabled = !bannerSearchOpen && pendingBanner == null && pendingAvatar == null, onBack = requestClose)
+    if (discardOpen) AlertDialog(
+        onDismissRequest = { discardOpen = false },
+        title = { Text("Descartar alterações?") },
+        confirmButton = { TextButton(onClick = { discardOpen = false; closeEditor() }) { Text("Descartar alterações") } },
+        dismissButton = { TextButton(onClick = { discardOpen = false }) { Text("Continuar editando") } }
+    )
     val editorScroll = rememberLazyListState()
     val backCollapsed by rememberScrollCollapsed(editorScroll)
     val navigationGlass = rememberNavigationGlass()
@@ -102,14 +132,17 @@ internal fun ProfileEditorScreen(profile: ReaderProfile, settings: AppSettings,
         contentPadding = PaddingValues(20.dp, 68.dp, 20.dp, 200.dp), verticalArrangement = Arrangement.spacedBy(24.dp)) {
         item {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text("Editar perfil", color = theme.textPrimary, fontSize = 18.sp)
-                TextButton(enabled = name.isNotBlank() && !imageBusy, onClick = {
-                    onSave(profile.copy(name = name.trim().take(80), bio = bio.trim().take(400), avatarUrl = avatar,
-                        favoriteUniverse = universe, avatarPreset = preset,
-                        yearlyGoal = yearly.toIntOrNull()?.coerceIn(1, 1000) ?: profile.yearlyGoal,
-                        dailyPagesGoal = daily.toIntOrNull()?.coerceIn(1, 2000) ?: profile.dailyPagesGoal), banner)
-                    onBack()
-                }, modifier = Modifier.testTag("save_profile")) { Text("Salvar", color = theme.accent) }
+                Text("Editar perfil", modifier = Modifier.weight(1f).semantics { heading() }, color = theme.textPrimary, fontSize = 18.sp)
+                TextButton(enabled = name.isNotBlank() && !imageBusy && !saving, onClick = {
+                    saving = true
+                    scope.launch {
+                        try {
+                            if (onSave(draft, banner)) onBack()
+                        } finally {
+                            saving = false
+                        }
+                    }
+                }, modifier = Modifier.testTag("save_profile")) { Text(if (saving) "Salvando…" else "Salvar", color = theme.accent) }
             }
         }
         item {
@@ -274,8 +307,10 @@ internal fun ProfileEditorScreen(profile: ReaderProfile, settings: AppSettings,
         item {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Nome de usuário", color = theme.textSecondary, fontSize = 13.sp)
-                AppleTextField(handle, { handle = it.take(60); onHandleChange(handle) }, "@usuário", useContentMaterial = true)
+                AppleTextField(handle, { handle = it.take(60); onHandleChange(handle) }, "@usuário", useContentMaterial = true,
+                    enabled = !saving, fieldModifier = Modifier.testTag("profile_username_field"))
                 if (handleFeedback.isNotBlank()) Text(handleFeedback, color = theme.textSecondary, fontSize = 12.sp)
+                if (handleCheckUnavailable) TextButton(onClick = { onHandleChange(handle) }) { Text("Tentar novamente") }
             }
         }
         item {
@@ -303,7 +338,7 @@ internal fun ProfileEditorScreen(profile: ReaderProfile, settings: AppSettings,
                 Text("Sua preferência ajuda nas sugestões.", Modifier.padding(horizontal = 16.dp), color = theme.textSecondary, fontSize = 12.sp)
             }
         }
-        item {
+        if (onEditFavorite != null) item {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 SectionHeading("Favoritos")
                 listOf(false to "HQs favoritas", true to "Personagens favoritos").forEach { (characters, label) ->
@@ -347,12 +382,20 @@ internal fun ProfileEditorScreen(profile: ReaderProfile, settings: AppSettings,
                         Column(Modifier.weight(1f)) { Text("Meta diária", color = theme.textPrimary, fontSize = 15.sp); Text("$daily páginas", color = theme.textSecondary, fontSize = 13.sp) }
                         AppleStepper(daily.toIntOrNull() ?: 1, min = 1, max = 2000, onChange = { daily = it.toString() })
                     }
+                    HorizontalDivider(color = theme.divider)
+                    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("Exibir meta no Início", Modifier.weight(1f), color = theme.textPrimary)
+                        Switch(showGoal, onCheckedChange = { showGoal = it }, modifier = Modifier.semantics {
+                            contentDescription = "Exibir meta no Início"
+                        })
+                    }
                 }
             }
         }
+        if (accountContent != null) item { accountContent() }
     }
-        SettingsBackButton(onBack, Modifier.align(Alignment.TopStart).padding(start = 20.dp, top = 12.dp),
-            backdrop = navigationGlass.backdrop, collapsed = backCollapsed, label = "Perfil", collapseFraction = { backCollapseFraction.value })
+        SettingsBackButton(requestClose, Modifier.align(Alignment.TopStart).padding(start = 20.dp, top = 12.dp),
+            backdrop = navigationGlass.backdrop, collapsed = backCollapsed, label = if (accountContent != null) "Ajustes" else "Perfil", collapseFraction = { backCollapseFraction.value })
     }
     if (bannerSearchOpen) {
         val favoriteTitle = settings.profileFavoriteComicIds.firstOrNull()?.let { settings.profileShowcaseDetails["comic:$it"]?.let(com.example.data.ProfileShowcase::restoreComic)?.displayTitle }.orEmpty()

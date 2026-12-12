@@ -364,12 +364,13 @@ private fun ComicDetailScreen(
                             "Páginas" to (detail?.pageCount?.takeIf { it > 0 } ?: comic.pageCount).takeIf { it > 0 }?.toString().orEmpty())
                         else listOf("Nome" to detail?.realName.orEmpty(), "Também conhecido como" to detail?.aliases.orEmpty(),
                             "Aparições" to detail?.appearances?.takeIf { it > 0 }?.toString().orEmpty(), "Poderes" to detail?.powers.orEmpty().joinToString(", "))
-                        rows.filter { it.second.isNotBlank() }.forEach { (label, value) ->
+                        val visibleRows = rows.filter { it.second.isNotBlank() }
+                        visibleRows.forEachIndexed { index, (label, value) ->
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                                 Text(label, color = t.textSecondary, fontSize = 13.sp, modifier = Modifier.weight(.4f))
                                 Text(value, color = t.textPrimary, fontSize = 14.sp, modifier = Modifier.weight(.6f))
                             }
-                            HorizontalDivider(color = t.divider)
+                            if (index < visibleRows.lastIndex) HorizontalDivider(color = t.divider)
                         }
                     }
                 }
@@ -766,18 +767,20 @@ private fun DetailTabs(tab: Int, onChange: (Int) -> Unit, scroll: ScrollState) {
     val density = LocalDensity.current
     val ink = LocalIOS27Theme.current.textSecondary
     val backdrop = rememberCurrentBackdrop()
-    val style = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.Medium)
-    val longest = labels.maxOf { measurer.measure(it, style, softWrap = false, maxLines = 1).size.width }
+    val longest = remember(measurer, density, labels) {
+        val style = TextStyle(fontSize = 13.sp, fontWeight = FontWeight.Medium)
+        labels.maxOf { measurer.measure(it, style, softWrap = false, maxLines = 1).size.width }
+    }
     val geometry = com.example.ui.components.SegmentedControlGeometry
-    val requiredWidth = maxOf(48.dp, with(density) { longest.toDp() } + 9.dp) * labels.size +
+    val requiredWidth = maxOf(48.dp, with(density) { longest.toDp() } + 14.dp) * labels.size +
         (geometry.OPTICAL_HORIZONTAL_SPACE_DP + geometry.TRACK_INSET_DP).dp * 2
     BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
         if (requiredWidth <= maxWidth) {
-            AppleSegmentedPicker(labels, tab, onChange, backdrop = backdrop)
+            LiquidGlassSegmentedControl(labels, tab, onChange, backdrop, labelSize = 13.sp)
         } else {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Box(Modifier.fillMaxWidth().horizontalScroll(scroll).testTag("detail_tabs_scroll")) {
-                    LiquidGlassSegmentedControl(labels, tab, onChange, backdrop, Modifier.width(requiredWidth), scrollableLabels = true)
+                    LiquidGlassSegmentedControl(labels, tab, onChange, backdrop, Modifier.width(requiredWidth), scrollableLabels = true, labelSize = 13.sp)
                 }
                 Box(Modifier.fillMaxWidth().height(2.dp).drawWithContent {
                     val viewport = scroll.viewportSize

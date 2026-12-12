@@ -14,6 +14,7 @@ import com.google.firebase.firestore.pipeline.AggregateFunction.Companion.countA
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withTimeout
 import java.security.MessageDigest
+import java.util.UUID
 
 data class CommunityCursor(val time: Timestamp, val path: String)
 data class CommunityReview(val id: String, val ownerId: String, val author: String, val handle: String,
@@ -99,12 +100,9 @@ class CommunityRepository(context: Context,
                 .orderBy(FieldPath.documentId(), Query.Direction.DESCENDING)
                 .limit(20)
             if (cursor != null) {
-                val cursorDoc = runCatching { db.document(cursor.path).get().await() }.getOrNull()
-                if (cursorDoc != null && cursorDoc.exists()) {
-                    q = q.startAfter(cursorDoc)
-                }
+                q = q.startAfter(cursor.time, cursor.path.substringAfterLast('/'))
             }
-            val snapshot = q.get().await()
+            val snapshot = q.get(Source.SERVER).await()
             val items = snapshot.documents.mapNotNull { doc ->
                 val data = doc.data ?: return@mapNotNull null
                 val created = doc.getTimestamp("createdAt") ?: return@mapNotNull null
@@ -172,12 +170,9 @@ class CommunityRepository(context: Context,
                 .orderBy(FieldPath.documentId(), Query.Direction.DESCENDING)
                 .limit(20)
             if (cursor != null) {
-                val cursorDoc = runCatching { db.document(cursor.path).get().await() }.getOrNull()
-                if (cursorDoc != null && cursorDoc.exists()) {
-                    q = q.startAfter(cursorDoc)
-                }
+                q = q.startAfter(cursor.time, cursor.path.substringAfterLast('/'))
             }
-            val snapshot = q.get().await()
+            val snapshot = q.get(Source.SERVER).await()
             val items = snapshot.documents.mapNotNull { doc ->
                 val d = doc.data ?: return@mapNotNull null
                 val created = doc.getTimestamp("createdAt") ?: return@mapNotNull null
@@ -191,10 +186,28 @@ class CommunityRepository(context: Context,
             CommunityPage(items, nextCursor, snapshot.size() == 20)
         }
     }
-    suspend fun comment(expectedUid: String, postId: String, profile: ReaderProfile, body: String) = withTimeout(12000) {
-        val uid = requireOwner(expectedUid); require(body.trim().length in 1..1200)
-        db.collection("communityReviews").document(postId).collection("comments").add(mapOf(
-            "ownerId" to uid, "author" to profile.name.take(80).ifBlank { "Leitor" }, "body" to body.trim(), "createdAt" to FieldValue.serverTimestamp())).await()
+    suspend fun comment(
+        expectedUid: String, postId: String, profile: ReaderProfile, body: String,
+        submissionId: String = UUID.randomUUID().toString()
+    ): DocumentReference = withTimeout(12000) {
+        val uid = requireOwner(expectedUid)
+        val text = body.trim()
+        require(text.length in 1..1200)
+        val ref = db.collection("communityReviews").document(postId).collection("comments").document(submissionId)
+        db.runTransaction<Void> { transaction ->
+            requireOwner(expectedUid)
+            val previous = transaction.get(ref)
+            if (previous.exists()) {
+                check(previous.getString("ownerId") == uid && previous.getString("body") == text)
+            } else {
+                transaction.set(ref, mapOf(
+                    "ownerId" to uid, "author" to profile.name.trim().take(80).ifBlank { "Leitor" },
+                    "body" to text, "createdAt" to FieldValue.serverTimestamp()
+                ))
+            }
+            null
+        }.await()
+        ref
     }
     suspend fun deleteComment(expectedUid: String, postId: String, commentId: String) = withTimeout(12000) {
         requireOwner(expectedUid)

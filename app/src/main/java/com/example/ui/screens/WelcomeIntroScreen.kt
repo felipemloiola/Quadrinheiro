@@ -2,7 +2,6 @@ package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.*
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -13,6 +12,7 @@ import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -38,11 +38,17 @@ fun WelcomeIntroScreen(onContinue: () -> Unit) {
     val motion = LocalAppMotion.current
     val theme = LocalIOS27Theme.current
     val s = LocalAppleMaterials.current.scheme
-    var isFeaturesView by remember { mutableStateOf(false) }
+    var isFeaturesView by rememberSaveable { mutableStateOf(false) }
+    var finishing by remember { mutableStateOf(false) }
+    fun finish() {
+        if (!finishing) {
+            finishing = true
+            onContinue()
+        }
+    }
     val scrollState = rememberScrollState()
     BackHandler(isFeaturesView) { isFeaturesView = false }
     LaunchedEffect(isFeaturesView) { scrollState.scrollTo(0) }
-    val logoSize by animateDpAsState(if (isFeaturesView) 44.dp else 96.dp, motion.spring(1f, 650f), label = "welcomeLogoSize")
     val features = remember(s.isLight) {
         listOf(
             AppleFeatureRow(
@@ -82,11 +88,11 @@ fun WelcomeIntroScreen(onContinue: () -> Unit) {
             .padding(vertical = 18.dp), horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center) {
             QuadrinheiroLogo(variant = QuadrinheiroLogoVariant.Primary, titleVisible = false,
-                modifier = Modifier.size(logoSize).testTag("welcome_hero_logo"))
+                modifier = Modifier.size(if (isFeaturesView && compactWelcome) 44.dp else 76.dp)
+                    .testTag("welcome_hero_logo"))
             Spacer(Modifier.height(if (isFeaturesView) 12.dp else 20.dp))
             AnimatedContent(targetState = isFeaturesView, transitionSpec = {
-                (fadeIn(motion.tween(180)) togetherWith fadeOut(motion.tween(100))).using(
-                    SizeTransform(clip = false, sizeAnimationSpec = { _, _ -> motion.spring(1f, 650f) }))
+                (fadeIn(motion.tween(180)) togetherWith fadeOut(motion.tween(100))).using(null)
             }, label = "welcomeStage") { featuresVisible ->
                 Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
                     if (featuresVisible) Text("Bem-vindo ao", fontSize = 25.sp, fontWeight = FontWeight.Bold,
@@ -119,12 +125,16 @@ fun WelcomeIntroScreen(onContinue: () -> Unit) {
             Spacer(Modifier.height(if (isFeaturesView) 24.dp else 32.dp))
             LiquidGlassPillButton(
                 label = "Continuar",
-                onClick = { if (isFeaturesView) onContinue() else isFeaturesView = true },
+                onClick = { if (isFeaturesView) finish() else isFeaturesView = true },
+                enabled = !finishing,
                 modifier = Modifier.fillMaxWidth()
                     .testTag(if (isFeaturesView) "welcome_primary_button" else "welcome_start_button"),
                 prominent = true,
                 fontSize = 17.sp
             )
+            if (!isFeaturesView) {
+                TextButton(onClick = ::finish, enabled = !finishing) { Text("Pular introdução") }
+            }
         }
     }
 }

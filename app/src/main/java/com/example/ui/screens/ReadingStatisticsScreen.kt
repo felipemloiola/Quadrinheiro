@@ -888,11 +888,11 @@ fun ReadingStatisticsScreen(
     }
     val chartAnimProgress by animateFloatAsState(
         targetValue = if (animateCharts) 1f else 0f,
-        animationSpec = motion.tween(durationMillis = 680, easing = EaseOutCubic),
+        animationSpec = motion.tween(durationMillis = 260, easing = EaseOutCubic),
         label = "statsChartProgress"
     )
 
-    val backCollapseFraction = rememberScrollEdgeFraction(listState, 24.dp)
+    val backCollapseFraction = rememberScrollEdgeFraction(listState)
     val backCollapsed by remember(backCollapseFraction) { derivedStateOf { backCollapseFraction.value >= .5f } }
     val navigationGlass = rememberNavigationGlass()
     Box(Modifier.fillMaxSize()) {

@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -21,6 +22,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.ui.components.contentMaterialSurface
@@ -41,7 +45,7 @@ internal fun GuestProfilePanel(
     val backCollapsed by rememberScrollCollapsed(scroll)
     val backFraction = rememberScrollEdgeFraction(scroll)
     val navigationGlass = rememberNavigationGlass()
-    Box(Modifier.fillMaxSize().statusBarsPadding()) {
+    Box(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
         Column(Modifier.fillMaxSize().then(navigationGlass.content).verticalScroll(scroll).padding(start = 20.dp, end = 20.dp, top = 68.dp, bottom = 24.dp)) {
         Column(
             modifier = Modifier.fillMaxWidth().contentMaterialSurface(ContinuousRoundedRectangle(26.dp)).padding(24.dp),
@@ -49,8 +53,9 @@ internal fun GuestProfilePanel(
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             Icon(Icons.Outlined.PersonOutline, contentDescription = null, tint = theme.textPrimary, modifier = Modifier.size(48.dp))
-            Text("Convidado", color = theme.textPrimary, fontSize = 24.sp)
-            Text("Entre ou crie uma conta para personalizar seu perfil.", color = theme.textSecondary)
+            Text("Convidado", color = theme.textPrimary, fontSize = 24.sp, modifier = Modifier.semantics { heading() })
+            Text("Entre ou crie uma conta para personalizar seu perfil e usar a sincronização da conta.",
+                color = theme.textSecondary, textAlign = TextAlign.Center)
             CurationGlassAction("Entrar", onLogin, Modifier.fillMaxWidth(), primary = true)
             CurationGlassAction("Criar conta", onRegister, Modifier.fillMaxWidth())
             if (onLogout != null) {

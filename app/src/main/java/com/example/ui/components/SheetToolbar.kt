@@ -8,7 +8,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
@@ -33,24 +35,47 @@ internal fun SheetToolbar(
     modifier: Modifier = Modifier
 ) {
     val theme = LocalIOS27Theme.current
-    Row(
-        modifier
-            .fillMaxWidth()
-            .heightIn(min = 52.dp)
-            .padding(horizontal = 12.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        LiquidMorphingIconButton(Icons.Default.Close, "Fechar", onClose,
-            Modifier.testTag(closeTag), size = 40.dp, iconTint = theme.textSecondary, iconSize = 21.dp)
-        Text(title, Modifier.weight(1f).padding(horizontal = 8.dp).semantics {
-            customActions = listOf(CustomAccessibilityAction(expandLabel) { onToggleExpand(); true })
-        }, color = theme.textPrimary, fontSize = 16.sp,
-            fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
-        LiquidMorphingIconButton(LucideIcons.ShareIos, "Compartilhar", onShare,
-            Modifier.testTag(shareTag), size = 40.dp, iconTint = theme.accent, iconSize = 21.dp)
-        onSave?.let { save ->
-            LiquidMorphingIconButton(Icons.Default.Check, "Salvar", save,
-                Modifier.testTag("modal_header_save_button"), size = 40.dp, iconTint = theme.accent, iconSize = 23.dp)
+    val fontScale = LocalDensity.current.fontScale
+    BoxWithConstraints(modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+        val trailingWidth = if (onSave == null) 48.dp else 96.dp
+        // Reserve equal margins so adding Save never shifts the heading to the left.
+        val stackTitle = maxWidth - trailingWidth * 2 < 120.dp * fontScale
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Box(Modifier.fillMaxWidth().heightIn(min = 54.dp), contentAlignment = Alignment.Center) {
+                LiquidMorphingIconButton(Icons.Default.Close, "Fechar", onClose,
+                    Modifier.align(Alignment.CenterStart).testTag(closeTag),
+                    size = 40.dp, iconTint = theme.textPrimary, iconSize = 21.dp)
+                if (!stackTitle) {
+                    SheetHeading(title, expandLabel, onToggleExpand, Modifier.padding(horizontal = trailingWidth))
+                }
+                LiquidGlassEffectContainer(Modifier.align(Alignment.CenterEnd), spacing = 0.dp) {
+                    LiquidMorphingIconButton(LucideIcons.ShareIos, "Compartilhar", onShare,
+                        Modifier.testTag(shareTag), size = 40.dp, slotIndex = 0,
+                        iconTint = theme.textPrimary, iconSize = 21.dp)
+                    onSave?.let { save ->
+                        LiquidMorphingIconButton(Icons.Default.Check, "Salvar", save,
+                            Modifier.testTag("modal_header_save_button"), size = 40.dp, slotIndex = 1,
+                            iconTint = theme.accent, iconSize = 23.dp)
+                    }
+                }
+            }
+            if (stackTitle) {
+                SheetHeading(title, expandLabel, onToggleExpand, Modifier.padding(bottom = 8.dp))
+            }
         }
     }
+}
+
+@Composable
+private fun SheetHeading(title: String, expandLabel: String, onToggleExpand: () -> Unit, modifier: Modifier) {
+    Text(
+        title,
+        modifier.padding(horizontal = 4.dp).semantics {
+            heading()
+            customActions = listOf(CustomAccessibilityAction(expandLabel) { onToggleExpand(); true })
+        },
+        color = LocalIOS27Theme.current.textPrimary, fontSize = 16.sp,
+        fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center,
+        maxLines = 2, overflow = TextOverflow.Ellipsis
+    )
 }

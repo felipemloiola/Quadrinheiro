@@ -35,6 +35,18 @@ internal object AdditionalCatalogSources {
     }
     private fun pt(j: JSONObject?) = text(j, "pt-br").ifBlank { text(j, "pt_br") }.ifBlank { text(j, "pt") }
     private fun image(raw: String) = raw.takeIf { it.startsWith("https://") && it.length <= 2000 }.orEmpty()
+    internal fun coverVariant(comic: ComicEntry, hd: Boolean): ComicEntry {
+        if (hd) return comic
+        val url = comic.coverUrl
+        val cover = when {
+            url.startsWith("https://covers.openlibrary.org/b/id/") -> url.replace("-L.jpg", "-M.jpg")
+            url.startsWith("https://") && url.substringAfter("https://").substringBefore('/').endsWith(".mzstatic.com") ->
+                url.replace("600x600bb", "200x200bb")
+            else -> url
+        }
+        return if (cover == url) comic else comic.copy(coverUrl = cover)
+    }
+
     private suspend fun fetch(url: HttpUrl, accept: String = "application/json"): JSONObject {
         val raw = suspendCancellableCoroutine<String> { continuation ->
             val call = client.newCall(Request.Builder().url(url).header("Accept", accept)
@@ -96,9 +108,7 @@ internal object AdditionalCatalogSources {
                 val root = openLibraryFetch("https://openlibrary.org/search.json".toHttpUrl().newBuilder().addQueryParameter("title", q).addQueryParameter("lang", "pt").addQueryParameter("page", (safePage + 1).toString()).addQueryParameter("limit", "8").addQueryParameter("fields", "key,title,author_name,subject,editions,editions.key").build())
                 val selections = selectOpenLibraryEditions(root, maxEditions = 3)
                 selections.mapNotNull { (work, edId) ->
-                    runCatching {
-                        parseOpenLibrary(work, openLibraryFetch("https://openlibrary.org/books/$edId.json".toHttpUrl()), edId, language == "PT")
-                    }.getOrNull()
+                    parseOpenLibrary(work, openLibraryFetch("https://openlibrary.org/books/$edId.json".toHttpUrl()), edId, language == "PT")
                 }
             }
             else -> error("Fonte desconhecida")

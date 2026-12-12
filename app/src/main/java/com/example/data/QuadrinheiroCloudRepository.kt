@@ -498,7 +498,8 @@ data class CloudComicDocument(
             seriesName = seriesName,
             issueNumber = issueNumber.coerceIn(0, 100000),
             updatedAt = resolvedUpdatedAtMillis(),
-            isDirty = false
+            isDirty = false,
+            cloudMutationRevision = updatedAtMillis
         )
     }
 
@@ -892,6 +893,8 @@ class QuadrinheiroCloudRepository(
             val source = if (preferCache) Source.CACHE else Source.DEFAULT
             val snapshot = try {
                 query.get(source).await()
+            } catch (cancel: kotlinx.coroutines.CancellationException) {
+                throw cancel
             } catch (e: Exception) {
                 if (preferCache) {
                     query.get(Source.DEFAULT).await()
@@ -913,6 +916,8 @@ class QuadrinheiroCloudRepository(
                     hasMore = hasMore
                 )
             )
+        } catch (cancel: kotlinx.coroutines.CancellationException) {
+            throw cancel
         } catch (e: Exception) {
             runCatching { handleFirestoreError(e, OperationType.LIST, path, auth) }
             Result.failure(e)
@@ -976,7 +981,7 @@ class QuadrinheiroCloudRepository(
         val path = "usernames/$key"
         return try {
             val snap = kotlinx.coroutines.withTimeout(1500L) {
-                db.collection("usernames").document(key).get().await()
+                db.collection("usernames").document(key).get(Source.SERVER).await()
             }
             if (!snap.exists()) {
                 UsernameVerificationState(
@@ -1007,8 +1012,8 @@ class QuadrinheiroCloudRepository(
             UsernameVerificationState(
                 inputHandle = formatted,
                 normalizedHandle = key,
-                status = UsernameAvailabilityStatus.AVAILABLE_NEW,
-                message = "Disponível! Identificador $formatted salvo na sua conta"
+                status = UsernameAvailabilityStatus.UNAVAILABLE,
+                message = "Não foi possível verificar agora"
             )
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
@@ -1017,11 +1022,50 @@ class QuadrinheiroCloudRepository(
             UsernameVerificationState(
                 inputHandle = formatted,
                 normalizedHandle = key,
-                status = UsernameAvailabilityStatus.AVAILABLE_NEW,
-                message = "Disponível! Identificador $formatted salvo na sua conta"
+                status = UsernameAvailabilityStatus.UNAVAILABLE,
+                message = "Não foi possível verificar agora"
             )
         }
     }
+
+    internal suspend fun commitProfileDraft(
+        userId: String, profile: ReaderProfile, settings: AppSettings, isCurrent: () -> Boolean
+    ) {
+        val document = CloudUserProfile.fromReaderProfile(userId, profile, settings)
+        val handleKey = document.normalizedHandle
+        require(UsernameValidator.isValidHandleKey(handleKey))
+        val profileRef = db.collection("users").document(userId)
+        val usernames = db.collection("usernames")
+        val targetRef = usernames.document(handleKey)
+        val reservation = CloudUsernameReservation(
+            ownerId = userId, handle = document.handle, normalizedHandle = handleKey,
+            updatedAtMillis = document.updatedAtMillis, updatedAt = null
+        )
+        val account = db to userId
+        accountWrites.execute(account, document to "profileDraft") {
+            db.runTransaction<Void> { transaction ->
+                check(isCurrent() && auth.currentUser?.uid == userId)
+                val previous = transaction.get(profileRef)
+                check((previous.getLong("updatedAtMillis") ?: 0L) <= document.updatedAtMillis)
+                val target = transaction.get(targetRef)
+                if (target.exists() && target.getString("ownerId") != userId) throw UsernameAlreadyReserved()
+                val previousKey = previous.getString("normalizedHandle")?.takeIf { it.isNotBlank() }
+                    ?: UsernameValidator.normalizeHandleKey(previous.getString("handle").orEmpty())
+                val previousRef = if (previousKey != handleKey && UsernameValidator.isValidHandleKey(previousKey)) {
+                    usernames.document(previousKey).takeIf { transaction.get(it).getString("ownerId") == userId }
+                } else null
+                transaction.set(targetRef, reservation)
+                previousRef?.let { transaction.delete(it) }
+                transaction.set(profileRef, document)
+                null
+            }.addOnSuccessListener(java.util.concurrent.Executor { it.run() }) {
+                committedProfileDrafts.merge(account, document.updatedAtMillis) { previous, next -> maxOf(previous, next) }
+            }
+        }
+    }
+
+    internal class UsernameAlreadyReserved : IllegalStateException()
+    private class ObsoleteProfileWrite : IllegalStateException()
 
     suspend fun getUsernameReservation(handleKey: String): CloudUsernameReservation? {
         val cleanKey = UsernameValidator.normalizeHandleKey(handleKey)
@@ -1047,6 +1091,13 @@ class QuadrinheiroCloudRepository(
         val path = "users/$userId"
         var docData = CloudUserProfile.fromReaderProfile(userId, profile, settings)
         var handleKey = docData.normalizedHandle
+        val account = db to userId
+        suspend fun write(payload: Any, start: () -> com.google.android.gms.tasks.Task<Void>) {
+            awaitAccountWrite(userId, payload) {
+                if (committedProfileDrafts[account]?.let { it > docData.updatedAtMillis } == true) throw ObsoleteProfileWrite()
+                start()
+            }
+        }
         try {
             if (UsernameValidator.isValidHandleKey(handleKey)) {
                 val userDocRef = db.collection("users").document(userId)
@@ -1109,7 +1160,7 @@ class QuadrinheiroCloudRepository(
                 )
 
                 if (strictHandleReservation && !isTemplateDefaultHandle) {
-                    awaitAccountWrite(userId, docData to true) { db.runBatch { batch ->
+                    write(docData to true) { db.runBatch { batch ->
                             batch.set(db.collection("usernames").document(handleKey), reservation)
                             if (oldShouldDelete) {
                                 batch.delete(db.collection("usernames").document(oldHandleKey))
@@ -1118,7 +1169,7 @@ class QuadrinheiroCloudRepository(
                         } }
                 } else {
                     try {
-                        awaitAccountWrite(userId, docData to false) { db.runBatch { batch ->
+                        write(docData to false) { db.runBatch { batch ->
                                 batch.set(db.collection("usernames").document(handleKey), reservation)
                                 if (oldShouldDelete) {
                                     batch.delete(db.collection("usernames").document(oldHandleKey))
@@ -1129,14 +1180,16 @@ class QuadrinheiroCloudRepository(
                         // Only a definitive reservation rejection can use the profile-only
                         // fallback. A timeout leaves the original SDK mutation pending.
                         if (error.code != FirebaseFirestoreException.Code.PERMISSION_DENIED) throw error
-                        awaitAccountWrite(userId, docData) { userDocRef.set(docData) }
+                        write(docData) { userDocRef.set(docData) }
                     }
                 }
                 StorageWriteTelemetry.recordFirestoreProfileWrite()
             } else {
-                awaitAccountWrite(userId, docData) { db.collection("users").document(userId).set(docData) }
+                write(docData) { db.collection("users").document(userId).set(docData) }
                 StorageWriteTelemetry.recordFirestoreProfileWrite()
             }
+        } catch (_: ObsoleteProfileWrite) {
+            return
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.WRITE, path, auth)
         }
@@ -1187,29 +1240,30 @@ class QuadrinheiroCloudRepository(
         val safeId = comicId.replace("/", "_")
         val path = "users/$userId/comics/$safeId"
         try {
-            db.collection("users").document(userId)
+            awaitAccountWrite(userId, "delete:$comicId") { db.collection("users").document(userId)
                 .collection("comics")
                 .document(safeId)
-                .delete()
-                .await()
+                .delete() }
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.DELETE, path, auth)
         }
     }
 
-    suspend fun deleteAllUserComics(userId: String) {
+    suspend fun deleteAllUserComics(userId: String, canWrite: () -> Boolean = { true }) {
         val path = "users/$userId/comics"
         try {
             val colRef = db.collection("users").document(userId).collection("comics")
-            val snap = colRef.get().await()
+            val snap = colRef.get(Source.SERVER).await()
             val docs = snap.documents
             if (docs.isEmpty()) return
             for (chunk in docs.chunked(450)) {
-                db.runBatch { batch ->
-                    for (doc in chunk) {
-                        batch.delete(doc.reference)
+                if (!canWrite()) throw kotlinx.coroutines.CancellationException()
+                awaitAccountWrite(userId, "clear" to chunk.map { it.id }) {
+                    if (!canWrite()) throw kotlinx.coroutines.CancellationException()
+                    db.runBatch { batch ->
+                        for (doc in chunk) batch.delete(doc.reference)
                     }
-                }.await()
+                }
             }
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.DELETE, path, auth)
@@ -1230,11 +1284,13 @@ class QuadrinheiroCloudRepository(
                     for (comic in chunk) {
                         val cloudDoc = CloudComicDocument.fromComicEntry(userId, comic)
                         batch.set(colRef.document(cloudDoc.id), cloudDoc)
-                        syncedIds.add(comic.id)
-                        if (comic.externalId.isNotBlank()) syncedIds.add(comic.externalId)
-                        syncedIds.add(cloudDoc.id)
                     }
                 } }
+                for ((comic, document) in chunk.zip(documents)) {
+                    syncedIds.add(comic.id)
+                    if (comic.externalId.isNotBlank()) syncedIds.add(comic.externalId)
+                    syncedIds.add(document.id)
+                }
                 StorageWriteTelemetry.recordFirestoreComicBatchWrite(chunk.size)
             }
         } catch (e: Exception) {
@@ -1253,11 +1309,23 @@ class QuadrinheiroCloudRepository(
     }
 
     private suspend fun awaitAccountWrite(userId: String, payload: Any, start: () -> com.google.android.gms.tasks.Task<Void>) {
-        kotlinx.coroutines.withTimeout(3500L) { accountWrites.execute(db to userId,payload,start) }
+        kotlinx.coroutines.withTimeoutOrNull(3500L) {
+            accountWrites.execute(db to userId, payload) {
+                if (auth.currentUser?.uid != userId) {
+                    throw FirebaseFirestoreException(
+                        "A conta ativa não pode gravar nesta biblioteca.",
+                        FirebaseFirestoreException.Code.PERMISSION_DENIED
+                    )
+                }
+                start()
+            }
+        }
+            ?: throw java.io.IOException("O Firestore não confirmou a gravação a tempo")
     }
 
     companion object {
         private val accountWrites=FirestoreWriteGate()
+        private val committedProfileDrafts = java.util.concurrent.ConcurrentHashMap<Pair<FirebaseFirestore, String>, Long>()
 
         /**
          * Resolve conflitos entre a lista local (`SafeStorage`) e a lista remota (`Firestore`)
@@ -1313,7 +1381,8 @@ class QuadrinheiroCloudRepository(
                     }
                 } else {
                     // Conflito entre versão local e versão remota: vence o maior updatedAt
-                    val localWins = local.isDirty && local.updatedAt >= remoteMatch.updatedAt
+                    val remoteRevision = remoteMatch.cloudMutationRevision.takeIf { it > 0L } ?: remoteMatch.updatedAt
+                    val localWins = local.isDirty && local.updatedAt >= remoteRevision
                     val localNewerTimestamp = local.updatedAt > remoteMatch.updatedAt && local.updatedAt > 0L
                     if (localWins || localNewerTimestamp) {
                         val winner = local.copy(

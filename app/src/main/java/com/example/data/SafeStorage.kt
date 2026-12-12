@@ -43,6 +43,10 @@ class SafeStorage(context: Context) {
         const val MAX_TRANSLATION_CACHE_BYTES = 128 * 1024
         private const val ACCOUNT_REF_PREFIX = "@ref:"
         private val EXTERNAL_SNAPSHOT_KEYS = setOf(TRANSLATION_CACHE_KEY, MODERN_CATALOG_SNAPSHOT_KEY)
+        private val stateLock = Any()
+        private val recommendationFileLocks = java.util.concurrent.ConcurrentHashMap<String, Any>()
+        private val comicRevision = java.util.concurrent.atomic.AtomicLong()
+        private val authRevision = java.util.concurrent.atomic.AtomicLong()
         private val memoryFallback = java.util.concurrent.ConcurrentHashMap<String, String>()
         private val catalogMatchIndex by lazy(LazyThreadSafetyMode.PUBLICATION) {
             CatalogMatchIndex(CuratedCatalog.curatedComicsCatalog)
@@ -162,6 +166,8 @@ class SafeStorage(context: Context) {
 
     @Synchronized
     fun saveAuthSession(userProfile: UserProfile?) {
+        val before = loadAuthSession()
+        if (before?.uid != userProfile?.uid || before?.isGuest != userProfile?.isGuest) authRevision.incrementAndGet()
         if (userProfile == null) {
             removeItem(AUTH_SESSION_KEY)
             return
@@ -241,6 +247,7 @@ class SafeStorage(context: Context) {
 
     @Synchronized
     fun clearAuthSession() {
+        authRevision.incrementAndGet()
         removeItem(AUTH_SESSION_KEY)
         setItem(GUEST_MODE_KEY, "false")
         setItem(AUTH_ONBOARDING_KEY, "false")
@@ -560,61 +567,122 @@ class SafeStorage(context: Context) {
         }
     }
 
-    @Synchronized
-    fun markComicsSynced(
-        syncedIds: Set<String>,
-        syncedAtMillis: Long = System.currentTimeMillis(),
-        ownerUid: String? = null
-    ) {
-        if (syncedIds.isEmpty()) return
-        val targetKeys = syncStateKeys(ownerUid)
-        for (targetKey in targetKeys) {
-            try {
-                val rawState = getItem(targetKey) ?: continue
-                val root = JSONObject(rawState)
-                val comicsArr = root.optJSONArray("comics") ?: continue
-                var updatedAny = false
-                for (i in 0 until comicsArr.length()) {
-                    val obj = comicsArr.optJSONObject(i) ?: continue
-                    val idVal = obj.optString("id", "")
-                    val extIdVal = obj.optString("externalId", "")
-                    if (syncedIds.contains(idVal) || syncedIds.contains(extIdVal)) {
-                        if (obj.optBoolean("isDirty", false)) {
-                            obj.put("isDirty", false)
-                            if (obj.optLong("updatedAt", 0L) <= 0L) {
-                                obj.put("updatedAt", syncedAtMillis)
-                            }
-                            updatedAny = true
-                        }
+    internal fun nextComicRevision(previous: Long = 0L): Long =
+        comicRevision.updateAndGet { maxOf(System.currentTimeMillis(), it + 1, previous + 1) }
+
+    internal fun currentAuthRevision(): Long = authRevision.get()
+
+    internal fun updateWidgetComic(ownerUid: String, sessionRevision: Long, comicId: String, delta: Int): ComicEntry? =
+        synchronized(stateLock) {
+            if (sessionRevision != currentAuthRevision() || loadAuthSession()?.uid != ownerUid) return@synchronized null
+            val key = if (ownerUid == "guest_local") GUEST_STATE_KEY else accountStateKey(ownerUid)
+            val root = readStateRoot(key) ?: return@synchronized null
+            val comics = root.optJSONArray("comics") ?: return@synchronized null
+            for (index in 0 until comics.length()) {
+                val entry = comics.optJSONObject(index) ?: continue
+                if (entry.optString("id") != comicId) continue
+                val total = entry.optInt("pageCount").takeIf { it > 0 } ?: return@synchronized null
+                val current = entry.optInt("currentPage")
+                val page = (current.toLong() + delta).coerceIn(0L, total.toLong()).toInt()
+                val status = if (page >= total) "READ" else if (page > 0) "READING" else entry.optString("status")
+                if (page != current || status != entry.optString("status")) {
+                    entry.put("currentPage", page).put("status", status)
+                        .put("updatedAt", nextComicRevision(entry.optLong("updatedAt"))).put("isDirty", true)
+                    if (status == "READ" && entry.optString("readDate").isBlank()) {
+                        entry.put("readDate", java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date()))
+                    }
+                    if (sessionRevision != currentAuthRevision() || loadAuthSession()?.uid != ownerUid) return@synchronized null
+                    setItem(key, root.toString())
+                }
+                return@synchronized parseComics(JSONArray().put(entry)).firstOrNull()
+            }
+            null
+        }
+
+    fun markComicsSynced(sentRevisions: Map<String, Long>, ownerUid: String) {
+        if (sentRevisions.isEmpty()) return
+        synchronized(stateLock) {
+            for (targetKey in syncStateKeys(ownerUid)) {
+                val root = readStateRoot(targetKey) ?: continue
+                val comics = root.optJSONArray("comics") ?: continue
+                var changed = false
+                for (index in 0 until comics.length()) {
+                    val entry = comics.optJSONObject(index) ?: continue
+                    val id = entry.optString("id")
+                    if (entry.optBoolean("isDirty") && sentRevisions[id] == entry.optLong("updatedAt")) {
+                        entry.put("isDirty", false)
+                        changed = true
                     }
                 }
-                if (updatedAny) {
-                    setItem(targetKey, root.toString())
-                }
-            } catch (_: Throwable) {
+                if (changed) setItem(targetKey, root.toString())
             }
         }
     }
 
-    @Synchronized
+    private fun readStateRoot(key: String): JSONObject? =
+        getItem(key)?.let { runCatching { JSONObject(it) }.getOrNull() }
+
+    internal fun pendingComicDeletes(ownerUid: String): Map<String, Long> = synchronized(stateLock) {
+        val entries = readStateRoot(accountStateKey(ownerUid))?.optJSONObject("comicDeletions")
+            ?: return@synchronized emptyMap()
+        entries.keys().asSequence().mapNotNull { id ->
+            entries.optJSONObject(id)?.takeIf { it.optBoolean("pending") }?.let { id to it.optLong("revision") }
+        }.toMap()
+    }
+
+    internal fun filterRemoteComics(ownerUid: String, comics: List<ComicEntry>): List<ComicEntry> = synchronized(stateLock) {
+        val state = readStateRoot(accountStateKey(ownerUid)) ?: return@synchronized comics
+        val deletions = state.optJSONObject("comicDeletions")
+        val cleared = state.optJSONObject("libraryClear")
+        if (cleared?.optBoolean("pending") == true) return@synchronized emptyList()
+        val clearedRevision = cleared?.optLong("revision") ?: -1L
+        comics.filter { comic ->
+            val revision = comic.cloudMutationRevision.takeIf { it > 0L } ?: comic.updatedAt
+            val deletion = deletions?.optJSONObject(comic.id)
+                ?: deletions?.keys()?.asSequence()?.firstOrNull { it.replace('/', '_') == comic.id }
+                    ?.let { deletions.optJSONObject(it) }
+            revision > clearedRevision &&
+                (deletion == null || (!deletion.optBoolean("pending") && revision > deletion.optLong("revision")))
+        }
+    }
+
+    internal fun pendingLibraryClear(ownerUid: String): Long? = synchronized(stateLock) {
+        readStateRoot(accountStateKey(ownerUid))?.optJSONObject("libraryClear")
+            ?.takeIf { it.optBoolean("pending") }?.optLong("revision")
+    }
+
+    internal fun markLibraryClearSynced(ownerUid: String, revision: Long) = synchronized(stateLock) {
+        val key = accountStateKey(ownerUid)
+        val state = readStateRoot(key) ?: return@synchronized
+        val cleared = state.optJSONObject("libraryClear") ?: return@synchronized
+        if (cleared.optLong("revision") == revision && cleared.optBoolean("pending")) {
+            cleared.put("pending", false)
+            setItem(key, state.toString())
+        }
+    }
+
+    internal fun markComicDeletionSynced(ownerUid: String, id: String, revision: Long) = synchronized(stateLock) {
+        val key = accountStateKey(ownerUid)
+        val root = readStateRoot(key) ?: return@synchronized
+        val deletion = root.optJSONObject("comicDeletions")?.optJSONObject(id) ?: return@synchronized
+        if (deletion.optLong("revision") == revision && deletion.optBoolean("pending")) {
+            deletion.put("pending", false)
+            setItem(key, root.toString())
+        }
+    }
+
     fun markProfileSynced(
         syncedAtMillis: Long = System.currentTimeMillis(),
         ownerUid: String? = null
     ) {
-        val targetKeys = syncStateKeys(ownerUid)
-        for (targetKey in targetKeys) {
-            try {
-                val rawState = getItem(targetKey) ?: continue
-                val root = JSONObject(rawState)
+        synchronized(stateLock) {
+            for (targetKey in syncStateKeys(ownerUid)) {
+                val root = readStateRoot(targetKey) ?: continue
                 val profObj = root.optJSONObject("profile") ?: continue
-                if (profObj.optBoolean("isDirty", false) && profObj.optLong("updatedAt", 0L) <= syncedAtMillis) {
+                if (profObj.optBoolean("isDirty", false) && profObj.optLong("updatedAt", 0L) == syncedAtMillis) {
                     profObj.put("isDirty", false)
-                    if (profObj.optLong("updatedAt", 0L) <= 0L) {
-                        profObj.put("updatedAt", syncedAtMillis)
-                    }
                     setItem(targetKey, root.toString())
                 }
-            } catch (_: Throwable) {
             }
         }
     }
@@ -743,43 +811,84 @@ class SafeStorage(context: Context) {
             ?: StoredState(emptyList(), ReaderProfile(), AppSettings())
     }
 
-    @Synchronized
     fun saveState(
         comics: List<ComicEntry>,
         profile: ReaderProfile,
         settings: AppSettings,
-        ownerUid: String? = null
+        ownerUid: String? = null,
+        deleteRevisions: Map<String, Long> = emptyMap(),
+        clearRevision: Long? = null,
+        preserveNewerComics: Boolean = false,
+        canCommit: () -> Boolean = { true }
     ) {
-        val json = buildBackupJsonString(comics, profile, settings, pretty = false)
         val activeSession = loadAuthSession()
-        val isGuestTarget = ownerUid == "guest_local" ||
+        val guest = ownerUid == "guest_local" ||
             (ownerUid == null && (isGuestMode() || activeSession?.isGuest == true))
-
-        if (isGuestTarget) {
-            // Modo Convidado: salva exclusivamente na chave isolada de convidado, sem tocar na conta principal!
-            setItem(GUEST_STATE_KEY, json)
-            return
-        }
-
-        val resolvedUid = ownerUid?.takeIf { it.isNotBlank() && it != "guest_local" }
+        val uid = if (guest) null else ownerUid?.takeIf { it.isNotBlank() }
             ?: activeSession?.takeIf { !it.isGuest }?.uid
-
-        if (!resolvedUid.isNullOrBlank()) {
-            val targetKey = accountStateKey(resolvedUid)
-            setItem(targetKey, json)
-            if (ownerUid == null || (activeSession != null && !activeSession.isGuest && activeSession.uid == resolvedUid)) {
-                setItem(STORAGE_KEY, "$ACCOUNT_REF_PREFIX$targetKey")
-            }
-            syncAccountMetadata(
-                uid = resolvedUid,
-                displayName = profile.name,
-                handle = profile.handle,
-                photoUrl = profile.avatarUrl.takeIf { it.isNotBlank() }
-            )
-        } else {
-            // Preserve legacy/local persistence when no account was selected.
-            setItem(STORAGE_KEY, json)
+        val key = when {
+            guest -> GUEST_STATE_KEY
+            uid != null -> accountStateKey(uid)
+            else -> STORAGE_KEY
         }
+
+        synchronized(stateLock) {
+            val current = readStateRoot(key)
+            val priorClear = current?.optJSONObject("libraryClear")
+            val priorClearRevision = priorClear?.optLong("revision") ?: -1L
+            val cleared = if (clearRevision != null && clearRevision > priorClearRevision) {
+                JSONObject().put("revision", clearRevision).put("pending", !guest)
+            } else priorClear
+            val deletions = current?.optJSONObject("comicDeletions") ?: JSONObject()
+            for ((id, revision) in deleteRevisions) {
+                if (revision > (deletions.optJSONObject(id)?.optLong("revision") ?: -1L)) {
+                    deletions.put(id, JSONObject().put("revision", revision).put("pending", !guest))
+                }
+            }
+            val currentComics = current?.optJSONArray("comics")
+            val byId = buildMap<String, JSONObject> {
+                if (preserveNewerComics && currentComics != null) {
+                    for (index in 0 until currentComics.length()) {
+                        val entry = currentComics.optJSONObject(index) ?: continue
+                        put(entry.optString("id"), entry)
+                    }
+                }
+            }
+            val filtered = serializeComics(comics.filter { comic ->
+                if (comic.updatedAt <= (cleared?.optLong("revision") ?: -1L)) return@filter false
+                val deletion = deletions.optJSONObject(comic.id)
+                if (deletion == null) true
+                else if (comic.updatedAt > deletion.optLong("revision")) {
+                    deletions.remove(comic.id)
+                    true
+                } else false
+            })
+            for (index in 0 until filtered.length()) {
+                val incoming = filtered.getJSONObject(index)
+                val previous = byId[incoming.optString("id")] ?: continue
+                val previousRevision = previous.optLong("updatedAt")
+                val nextRevision = incoming.optLong("updatedAt")
+                if (previousRevision > nextRevision ||
+                    (previousRevision == nextRevision && !previous.optBoolean("isDirty"))) {
+                    filtered.put(index, previous)
+                }
+            }
+            val priorProfile = current?.optJSONObject("profile")
+            val profileData = if (preserveNewerComics && priorProfile != null &&
+                priorProfile.optLong("updatedAt") == profile.updatedAt && !priorProfile.optBoolean("isDirty")) {
+                serializeProfile(profile.copy(isDirty = false))
+            } else serializeProfile(profile)
+            val root = JSONObject().put("catalogEpoch", CatalogEpoch.VERSION)
+                .put("comics", filtered).put("profile", profileData).put("settings", serializeSettings(settings))
+            if (deletions.length() > 0) root.put("comicDeletions", deletions)
+            if (cleared != null) root.put("libraryClear", cleared)
+            if (!canCommit()) return
+            setItem(key, root.toString())
+            if (uid != null && loadAuthSession()?.let { !it.isGuest && it.uid == uid } == true) {
+                setItem(STORAGE_KEY, "$ACCOUNT_REF_PREFIX$key")
+            }
+        }
+        if (uid != null) syncAccountMetadata(uid, profile.name, profile.handle, profile.avatarUrl.takeIf { it.isNotBlank() })
     }
 
     /**
@@ -1088,6 +1197,7 @@ class SafeStorage(context: Context) {
             obj.put("seriesName", c.seriesName)
             obj.put("issueNumber", c.issueNumber)
             obj.put("updatedAt", c.updatedAt)
+            if (c.cloudMutationRevision > 0L) obj.put("cloudMutationRevision", c.cloudMutationRevision)
             obj.put("isDirty", c.isDirty)
             arr.put(obj)
         }
@@ -1192,7 +1302,8 @@ class SafeStorage(context: Context) {
                     seriesName = obj.optString("seriesName", ""),
                     issueNumber = obj.optInt("issueNumber", 0),
                     updatedAt = obj.optLong("updatedAt", 0L),
-                    isDirty = obj.optBoolean("isDirty", false)
+                    isDirty = obj.optBoolean("isDirty", false),
+                    cloudMutationRevision = obj.optLong("cloudMutationRevision", 0L)
                 )
             )
         }
@@ -1249,10 +1360,10 @@ class SafeStorage(context: Context) {
         val libraryCount: Int,
         val savedAtEpochMs: Long,
         val recommendations: List<RecommendedComic>,
-        val isLegacyProvisional: Boolean = false
+        val isLegacyProvisional: Boolean = false,
+        val favoriteUniverse: String? = null
     )
 
-    private val recommendationFileLocks = java.util.concurrent.ConcurrentHashMap<String, Any>()
 
     private fun lockForOwner(ownerUid: String): Any {
         val safeKey = recommendationFileKey(ownerUid)
@@ -1283,19 +1394,23 @@ class SafeStorage(context: Context) {
         tasteFingerprint: String,
         items: List<RecommendedComic>,
         libraryCount: Int,
-        savedAtEpochMs: Long = System.currentTimeMillis()
+        savedAtEpochMs: Long = System.currentTimeMillis(),
+        favoriteUniverse: String? = null,
+        canCommit: () -> Boolean = { true }
     ): Boolean {
         val targetUid = ownerUid.trim().ifEmpty { "guest_local" }
-        val encodedItemsJson = PersonalizedDiscovery.encodeDurableAccountRecommendations(items)
+        val encodedItemsJson = if (items.isEmpty()) "[]" else PersonalizedDiscovery.encodeDurableAccountRecommendations(items)
         if (encodedItemsJson.isBlank()) return false
 
         synchronized(lockForOwner(targetUid)) {
+            if (!canCommit()) return false
             val root = JSONObject().apply {
                 put("schemaVersion", 2)
                 put("ownerUid", targetUid)
                 put("tasteFingerprint", tasteFingerprint)
                 put("libraryCount", libraryCount)
                 put("savedAtEpochMs", savedAtEpochMs)
+                favoriteUniverse?.let { put("favoriteUniverse", it) }
                 put("items", JSONArray(encodedItemsJson))
             }
             val payloadString = root.toString()
@@ -1320,6 +1435,10 @@ class SafeStorage(context: Context) {
                     tmpFile.delete()
                     return false
                 }
+                if (!canCommit()) {
+                    tmpFile.delete()
+                    return false
+                }
 
                 if (targetFile.exists() && targetFile.length() > 0L) {
                     try {
@@ -1334,6 +1453,10 @@ class SafeStorage(context: Context) {
                     }
                 }
 
+                if (!canCommit()) {
+                    tmpFile.delete()
+                    return false
+                }
                 if (!tmpFile.renameTo(targetFile)) {
                     java.io.FileInputStream(tmpFile).use { input ->
                         java.io.FileOutputStream(targetFile).use { output ->
@@ -1378,7 +1501,7 @@ class SafeStorage(context: Context) {
                     val savedAt = root.optLong("savedAtEpochMs", 0L)
                     val itemsArr = root.optJSONArray("items") ?: return null
                     val recs = PersonalizedDiscovery.decodeCachedRecommendations(itemsArr.toString())
-                    if (recs.isEmpty()) return null
+                    if (recs.isEmpty() && itemsArr.length() != 0) return null
                     AccountRecommendationsSnapshot(
                         schemaVersion = 2,
                         ownerUid = targetUid,
@@ -1386,7 +1509,8 @@ class SafeStorage(context: Context) {
                         libraryCount = libCount,
                         savedAtEpochMs = savedAt,
                         recommendations = recs,
-                        isLegacyProvisional = false
+                        isLegacyProvisional = false,
+                        favoriteUniverse = root.optString("favoriteUniverse").takeIf { root.has("favoriteUniverse") }
                     )
                 } catch (_: Throwable) {
                     null

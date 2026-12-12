@@ -143,10 +143,8 @@ object ModernCatalog {
         val targetPage = nextPage
         try {
             val page = MultiApiSearchEngine().fetchCatalogPage(targetPage, universe)
-            if (page.items.isNotEmpty()) {
-                accept(page.items)
-                nextPage = targetPage + 1
-            }
+            accept(page.items)
+            if (page.primaryAnswered) nextPage = targetPage + 1
             page.hasMore
         } catch (cancel: CancellationException) {
             throw cancel

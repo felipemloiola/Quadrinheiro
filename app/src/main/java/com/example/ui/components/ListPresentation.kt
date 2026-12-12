@@ -134,7 +134,8 @@ internal fun ListHero(list: ComicList) {
 @Composable
 internal fun ListDetailSheet(list: ComicList, onClose: () -> Unit, onComic: (ComicEntry) -> Unit,
     onEdit: (() -> Unit)? = null, onAdd: (() -> Unit)? = onEdit, onHighlight: (() -> Unit)? = null,
-    onChooseCover: (() -> Unit)? = null, onDelete: (() -> Unit)? = null, busy: Boolean = false) {
+    onChooseCover: (() -> Unit)? = null, onDelete: (() -> Unit)? = null, busy: Boolean = false,
+    editingReady: Boolean = true, loading: Boolean = false, error: String? = null, onReload: () -> Unit = {}) {
     val t = LocalIOS27Theme.current
     val panel = rememberCurationPanelState()
     val scrollState = rememberLazyListState()
@@ -142,7 +143,7 @@ internal fun ListDetailSheet(list: ComicList, onClose: () -> Unit, onComic: (Com
     var confirmingDelete by remember(list.id) { mutableStateOf(false) }
     val hasMenu = onAdd != null || onHighlight != null || onChooseCover != null || onDelete != null
     CurationSheet(list.name, onClose, busy = busy, menus = hasMenu, actionLabel = if (onEdit != null) "Editar" else null,
-        showTitle = showCompactTitle,
+        showTitle = showCompactTitle, actionEnabled = editingReady, error = error,
         onAction = { onEdit?.invoke() }, panel = panel, headerActions = {
             if (hasMenu) CurationActionMenu("Opções da lista", buildList {
                 if (onAdd != null) add(LiquidGlassMenuItemData("Adicionar HQs", Icons.Default.Add,
@@ -153,13 +154,17 @@ internal fun ListDetailSheet(list: ComicList, onClose: () -> Unit, onComic: (Com
                     showDividerBelow = onDelete != null, onClick = onHighlight))
                 if (onDelete != null) add(LiquidGlassMenuItemData("Excluir lista", Icons.Outlined.DeleteOutline,
                     destructive = true, onClick = { confirmingDelete = true }))
-            }, enabled = !busy)
+            }, enabled = editingReady && !busy)
         }) {
         LazyColumn(state = scrollState, contentPadding = PaddingValues(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.testTag("list_detail_items")) {
             item { ListHero(list) }
             if (list.description.isNotBlank()) item { Text(list.description, color = t.textSecondary, modifier = Modifier.padding(horizontal = 20.dp)) }
-            if (onAdd != null) item { EditorialAction("Adicionar HQs", onAdd, Modifier.fillMaxWidth().padding(horizontal = 16.dp), !busy) }
+            if (error != null) item { Text(error, color = t.textSecondary, modifier = Modifier.padding(horizontal = 16.dp)) }
+            if (!editingReady) item { CurationWriteAvailability(editingReady, loading, onReload) }
+            if (onAdd != null) item {
+                EditorialAction("Adicionar HQs", onAdd, Modifier.fillMaxWidth().padding(horizontal = 16.dp), editingReady && !busy)
+            }
             if (list.items.isEmpty()) item {
                 Text("Nenhuma HQ por aqui", color = t.textPrimary, modifier = Modifier.padding(24.dp), fontSize = 20.sp)
             }
@@ -185,7 +190,7 @@ internal fun ListDetailSheet(list: ComicList, onClose: () -> Unit, onComic: (Com
                 "Excluir esta lista?",
                 { confirmingDelete = false },
                 "Excluir lista",
-                { panel.close { onDelete() } }
+                onDelete, confirmEnabled = editingReady && !busy, confirmDestructive = true
             ) {
                 Text("Suas HQs, resenhas e registros de leitura serão preservados.", color = t.textSecondary)
             }

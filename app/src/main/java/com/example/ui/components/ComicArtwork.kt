@@ -101,6 +101,16 @@ internal fun ExpandedComicCover(url:String,title:String,source:Rect?=null,inPlac
     }
 }
 
+/** Coordinates are in physical pixels, measured from the viewport centre. */
+internal fun coverPanLimit(fitted: IntSize, viewport: IntSize, zoom: Float): Offset {
+    if (fitted.width <= 0 || fitted.height <= 0 || viewport.width <= 0 || viewport.height <= 0 ||
+        !zoom.isFinite() || zoom <= 1f) return Offset.Zero
+    return Offset(
+        ((fitted.width * zoom - viewport.width) / 2f).coerceAtLeast(0f),
+        ((fitted.height * zoom - viewport.height) / 2f).coerceAtLeast(0f)
+    )
+}
+
 @Composable
 private fun ExpandedCoverContent(url:String,title:String,source:Rect?,onClose:()->Unit) {
     val motion=com.example.ui.theme.LocalAppMotion.current
@@ -112,7 +122,8 @@ private fun ExpandedCoverContent(url:String,title:String,source:Rect?,onClose:()
     var offset by remember(url){mutableStateOf(Offset.Zero)}
     var coverSize by remember { mutableStateOf(IntSize.Zero) }
     var aspect by remember(url) { mutableFloatStateOf(2f / 3f) }
-    fun positionLimit(zoom: Float) = Offset(coverSize.width * (zoom - 1f) / 2f, coverSize.height * (zoom - 1f) / 2f)
+    var viewportSize by remember { mutableStateOf(IntSize.Zero) }
+    fun positionLimit(zoom: Float) = coverPanLimit(coverSize, viewportSize, zoom)
     fun clamp(candidate: Offset, zoom: Float): Offset = positionLimit(zoom).let {
         Offset(candidate.x.coerceIn(-it.x, it.x), candidate.y.coerceIn(-it.y, it.y))
     }
@@ -128,12 +139,25 @@ private fun ExpandedCoverContent(url:String,title:String,source:Rect?,onClose:()
         if(closing)onClose()
     }
     BackHandler {closing=true}
-    BoxWithConstraints(Modifier.fillMaxSize().onGloballyPositioned {viewport=it.boundsInWindow()}) {
+    BoxWithConstraints(Modifier.fillMaxSize()
+        .onSizeChanged { viewportSize = it; offset = clamp(offset, scale) }
+        .onGloballyPositioned { viewport = it.boundsInWindow() }) {
         Box(Modifier.fillMaxSize().graphicsLayer {alpha=progress.value}
             .background(Color.Black.copy(alpha=if(reduceTransparency).96f else .72f)).clickable(onClickLabel="Fechar capa ampliada") {closing=true})
         val width=minOf(maxWidth, maxHeight * aspect)
         Box(Modifier.align(Alignment.Center).width(width).aspectRatio(aspect)
             .onSizeChanged { coverSize = it; offset = clamp(offset, scale) }
+            // Track in unscaled coordinates. A gesture inside the transformed layer
+            // would divide the pan distance by zoom and move the focal point.
+            .pointerInput(url, closing) {
+                if (closing) return@pointerInput
+                detectTransformGestures { centroid, pan, zoom, _ ->
+                    val next = (scale * zoom).coerceIn(1f, 5f)
+                    val center = Offset(size.width / 2f, size.height / 2f)
+                    offset = clamp(zoomAroundCentroid(offset, centroid - center, pan, scale, next), next)
+                    scale = next
+                }
+            }
             .graphicsLayer {
                 val p=progress.value
                 val area=viewport
@@ -152,7 +176,8 @@ private fun ExpandedCoverContent(url:String,title:String,source:Rect?,onClose:()
                 alpha = if (area == null) 0f else (p * 12f).coerceIn(0f, 1f)
                 shape = RoundedCornerShape(18.dp)
                 clip = true
-            }.semantics(mergeDescendants=true) {
+            }
+            .semantics(mergeDescendants=true) {
                 contentDescription = title
                 stateDescription="Ampliação de ${(scale*100).toInt()}%"
                 customActions=listOf(
@@ -160,16 +185,8 @@ private fun ExpandedCoverContent(url:String,title:String,source:Rect?,onClose:()
                     CustomAccessibilityAction("Reduzir capa"){setZoom(scale - .5f);true},
                     CustomAccessibilityAction("Redefinir ampliação"){setZoom(1f);true})
             }
-                .pointerInput(url, closing){
-                    if (closing) return@pointerInput
-                    detectTransformGestures { centroid, pan, zoom, _ ->
-                        val next = (scale * zoom).coerceIn(1f, 5f)
-                        val center = Offset(size.width / 2f, size.height / 2f)
-                        offset = clamp(zoomAroundCentroid(offset, centroid - center, pan, scale, next), next)
-                        scale = next
-                    }
-                }) {
-            BookCover(url,title,spine3d=false,contentScale=ContentScale.Fit,onImageRatio={ aspect = it },modifier=Modifier.fillMaxSize().clearAndSetSemantics {})
+        ) {
+            BookCover(url,title,spine3d=false,contentScale=ContentScale.Fit,onImageRatio={ if (it.isFinite() && it > 0f) aspect = it },modifier=Modifier.fillMaxSize().clearAndSetSemantics {})
         }
         val theme = com.example.ui.theme.LocalIOS27Theme.current
         IconButton(onClick={closing=true},modifier=Modifier.align(Alignment.TopEnd).systemBarsPadding().padding(16.dp)

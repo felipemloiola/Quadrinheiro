@@ -47,7 +47,11 @@ internal fun CatalogBrowserDialog(universe:String,onClose:()->Unit,onComic:(Comi
             if(busy||!window.hasMore)return
             busy=true;error=false
             scope.launch{
-                try{window.accept(engine.fetchCatalogPage(window.nextPage,universe));entries=window.items}
+                try {
+                    window.accept(engine.fetchCatalogPage(window.nextPage, universe))
+                    entries = window.items
+                    error = window.retryPending
+                }
                 catch(cancel:CancellationException){throw cancel}
                 catch(_:Exception){error=true}
                 finally{busy=false}

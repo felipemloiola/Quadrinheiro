@@ -18,8 +18,8 @@ android {
     minSdk = 24
     targetSdk = 36
     // SIGNED_RELEASE_VERSION_V1: the device review is the local default; publishing CI supplies its own version.
-    versionCode = providers.gradleProperty("releaseVersionCode").orNull?.toInt() ?: 1098
-    versionName = providers.gradleProperty("releaseVersionName").orNull ?: "1.0.91-revisao.13"
+    versionCode = providers.gradleProperty("releaseVersionCode").orNull?.toInt() ?: 1099
+    versionName = providers.gradleProperty("releaseVersionName").orNull ?: "1.0.91-revisao.14"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

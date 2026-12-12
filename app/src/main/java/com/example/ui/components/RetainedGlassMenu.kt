@@ -228,7 +228,8 @@ internal fun RetainedGlassMenu(state: LiquidGlassMenuHostState, backdrop: Backdr
                 val hit = if (local.x in 0f..width.toFloat() && local.y in 0f..height.toFloat()) {
                     rowOffsetsPx.indices.firstOrNull { i -> contentY >= rowOffsetsPx[i] && contentY < rowOffsetsPx[i] + rowHeightsPx[i] }
                 } else null
-                hit?.let { hovered = it; triggerCandidate = it }
+                if (hit != null) triggerCandidate = hit
+                hovered = if (request.selectionMenu) triggerCandidate else hit
                 if (!released) drag = point - Offset(source.center.x.toFloat(), source.center.y.toFloat())
                 if (released) {
                     val chosen = if (request.selectionMenu) triggerCandidate else hit
@@ -263,27 +264,44 @@ internal fun RetainedGlassMenu(state: LiquidGlassMenuHostState, backdrop: Backdr
                         true
                     } else false
                 }
-                .then(if (!scrollable && active != null) Modifier.pointerInput(request.id, request.items, rowOffsetsPx, rowHeightsPx) {
+                .then(if (active != null) Modifier.pointerInput(request.id, scrollable, rowOffsetsPx, rowHeightsPx) {
                     awaitEachGesture {
                         val first = awaitFirstDown(pass = PointerEventPass.Initial)
+                        // A quick vertical swipe scrolls a tall menu. Only a stationary
+                        // hold takes ownership of an already-open, scrollable menu.
+                        if (scrollable) {
+                            val interrupted = withTimeoutOrNull(180L) {
+                                while (true) {
+                                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                                    val change = event.changes.singleOrNull()
+                                    if (change == null || change.id != first.id || !change.pressed ||
+                                        change.isConsumed || (change.position - first.position).getDistance() > viewConfiguration.touchSlop
+                                    ) return@withTimeoutOrNull true
+                                }
+                            }
+                            if (interrupted != null) return@awaitEachGesture
+                        }
                         fun row(position: Offset): Int? {
                             val edge = outerPadding.toPx()
                             if (position.x < edge || position.x >= size.width - edge) return null
+                            if (position.y !in 0f..size.height.toFloat()) return null
+                            val y = position.y + menuScroll.value
                             return rowOffsetsPx.indices.firstOrNull { index ->
-                                position.y >= rowOffsetsPx[index] && position.y < rowOffsetsPx[index] + rowHeightsPx[index]
+                                y >= rowOffsetsPx[index] && y < rowOffsetsPx[index] + rowHeightsPx[index]
                             }
                         }
                         hovered = row(first.position)
                         var candidate = hovered
-                        first.consume()
+                        if (!scrollable) first.consume()
                         try {
                             while (true) {
                                 val event = awaitPointerEvent(PointerEventPass.Initial)
                                 val change = event.changes.firstOrNull { it.id == first.id } ?: break
                                 if (change.isConsumed || event.changes.any { it.id != first.id && it.pressed }) break
                                 drag = change.position - first.position
-                                hovered = row(change.position)
-                                hovered?.let { candidate = it }
+                                val hit = row(change.position)
+                                if (hit != null) candidate = hit
+                                hovered = if (request.selectionMenu) candidate else hit
                                 change.consume()
                                 if (!change.pressed) {
                                     val next = if (request.selectionMenu) candidate else hovered
@@ -408,6 +426,7 @@ internal fun RetainedGlassMenu(state: LiquidGlassMenuHostState, backdrop: Backdr
             Box(
                 Modifier
                     .matchParentSize()
+                    .clip(ContinuousRoundedRectangle(24.dp))
                     .drawWithContent {
                         val xv = x.value.coerceIn(0f, 1.15f)
                         val yv = y.value.coerceIn(0f, 1.15f)
@@ -425,7 +444,7 @@ internal fun RetainedGlassMenu(state: LiquidGlassMenuHostState, backdrop: Backdr
                     }
                     .graphicsLayer {
                         val contentProgress = (((x.value + y.value) * 0.5f - 0.38f) / 0.62f).coerceIn(0f, 1f)
-                        val uniformScale = if (motion.reduced) 1f else (0.90f + 0.10f * contentProgress)
+                        val uniformScale = if (motion.reduced) 1f else (0.94f + 0.06f * contentProgress)
                         val rubberX = if (motion.reduced) 0f else 14f * tanh(drag.x / 160f)
                         val rubberY = if (motion.reduced) 0f else 14f * tanh(drag.y / 160f)
                         transformOrigin = TransformOrigin(if (right) 1f else 0f, if (down) 0f else 1f)
@@ -437,13 +456,13 @@ internal fun RetainedGlassMenu(state: LiquidGlassMenuHostState, backdrop: Backdr
                     }
             ) {
                 val hoveredRow = hovered?.takeIf { it in rowHeightsPx.indices }
-                if (!scrollable && hoveredRow != null) {
+                if (hoveredRow != null) {
                     Box(
                         Modifier
                             .fillMaxWidth()
                             .height(with(density) { rowHeightsPx[hoveredRow].toDp() })
                             .padding(horizontal = outerPadding)
-                            .graphicsLayer { translationY = highlightY }
+                            .graphicsLayer { translationY = highlightY - menuScroll.value }
                             .background(
                                 if (dark) Color.White.copy(alpha = .15f) else Color.Black.copy(alpha = .085f),
                                 ContinuousRoundedRectangle(19.dp)

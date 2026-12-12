@@ -814,6 +814,50 @@ private fun ComicGridCard(
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
+private fun LibraryStatusPicker(status: String, counts: List<Int>, onChange: (String) -> Unit) {
+    val keys = remember { listOf("ALL", "READ", "READING", "WANT_TO_READ") }
+    val labels = remember { listOf("Todos", "Lidos", "Lendo", "Fila") }
+    val counted = remember(counts) { labels.mapIndexed { i, label -> "$label (${counts[i]})" } }
+    val selected = keys.indexOf(status).coerceAtLeast(0)
+    val measurer = rememberTextMeasurer()
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val backdrop = com.example.ui.components.rememberCurrentBackdrop()
+    val geometry = com.example.ui.components.SegmentedControlGeometry
+    fun width(items: List<String>): androidx.compose.ui.unit.Dp {
+        val longest = items.maxOf { measurer.measure(it,
+            style = TextStyle(fontSize = 13.sp, fontWeight = FontWeight.Medium),
+            softWrap = false, maxLines = 1).size.width }
+        return maxOf(48.dp, with(density) { longest.toDp() } + 12.dp) * items.size +
+            (geometry.OPTICAL_HORIZONTAL_SPACE_DP + geometry.TRACK_INSET_DP).dp * 2
+    }
+    val fullWidth = remember(counted, density, measurer) { width(counted) }
+    val shortWidth = remember(density, measurer) { width(labels) }
+    androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val showCounts = fullWidth <= maxWidth
+        val scroll = shortWidth > maxWidth
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Box(if (scroll) Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()) else Modifier.fillMaxWidth()) {
+                com.example.ui.components.LiquidGlassSegmentedControl(
+                    tabs = if (showCounts) counted else labels,
+                    selectedIndex = selected,
+                    onTabSelected = { onChange(keys[it]) },
+                    backdrop = backdrop,
+                    modifier = if (scroll) Modifier.width(shortWidth) else Modifier.fillMaxWidth(),
+                    scrollableLabels = scroll,
+                    labelSize = 13.sp
+                )
+            }
+            if (!showCounts) {
+                val n = counts[selected]
+                Text(if (n == 1) "1 HQ" else "$n HQs", color = LocalIOS27Theme.current.textSecondary,
+                    fontSize = 13.sp, modifier = Modifier.padding(horizontal = 4.dp))
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
 internal fun ShelfLayoutPicker(layout: String, onLayoutChange: (String) -> Unit) {
     val s = LocalAppleMaterials.current.scheme
     val capsule = RoundedCornerShape(999.dp)
@@ -993,7 +1037,12 @@ fun ShelfLibraryTab(
         }
     }
 
-    val gridCols = appSettings.shelfColumns.coerceIn(2, 4)
+    val fontScale = androidx.compose.ui.platform.LocalDensity.current.fontScale
+    val gridCols = appSettings.shelfColumns.coerceIn(2, when {
+        fontScale >= 1.45f -> 2
+        fontScale >= 1.2f -> 3
+        else -> 4
+    })
     val gridRows = remember(filteredShelf, gridCols) { filteredShelf.chunked(gridCols) }
     val isSequencesMode = shelfSection == "shelf" && shelfLayout == "sequences"
     val sequenceGroups by androidx.compose.runtime.produceState(
@@ -1040,15 +1089,10 @@ fun ShelfLibraryTab(
                             capsuleSearch = true
                         )
 
-                        AppleSegmentedPicker(
-                            value = shelfStatus,
-                            onChange = onChangeShelfStatus,
-                            options = listOf(
-                                SegmentOption("ALL", "Todos (${comics.size})"),
-                                SegmentOption("READ", "Lidos (${statusCounts.first})"),
-                                SegmentOption("READING", "Lendo (${statusCounts.second})"),
-                                SegmentOption("WANT_TO_READ", "Fila (${statusCounts.third})")
-                            )
+                        LibraryStatusPicker(
+                            status = shelfStatus,
+                            counts = listOf(comics.size, statusCounts.first, statusCounts.second, statusCounts.third),
+                            onChange = onChangeShelfStatus
                         )
 
                         val genreShape = RoundedCornerShape(999.dp)

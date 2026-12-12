@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import com.example.data.MultiApiSearchEngine.SearchCoverage
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -17,8 +18,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import kotlin.math.roundToInt
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.heading
@@ -26,6 +29,9 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -35,6 +41,7 @@ import com.example.data.EditorialDiscovery
 import com.example.data.EditorialPageResult
 import com.example.data.EditorialShelfStatus
 import com.example.data.ExploreEditorialSource
+import com.example.data.PersonalizedDiscovery
 import com.example.data.RecommendedComic
 import com.example.model.ComicEntry
 import com.example.model.ReaderProfile
@@ -45,10 +52,7 @@ import com.example.ui.components.LiquidMorphingIconButton
 import com.example.ui.components.LocalHomeSkeleton
 import com.example.ui.theme.LocalIOS27Theme
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalLayoutDirection
-import androidx.compose.ui.unit.LayoutDirection
 import com.example.ui.components.LocalLiquidGlassBackdrop
 import com.example.ui.theme.LocalAppMotion
 import com.example.ui.theme.LocalAppSettings
@@ -168,11 +172,19 @@ internal fun ExploreScreen(
     val appContext = LocalContext.current.applicationContext
     var collection by rememberSaveable { mutableStateOf<String?>(null) }
     var tab by rememberSaveable { mutableIntStateOf(0) }
+    val communityState = rememberLazyListState()
     val isBackPreview = com.example.ui.components.LocalBackPreview.current
     val exploreRecommendationState by viewModel.exploreRecommendationState.collectAsStateWithLifecycle()
     val recommendations = exploreRecommendationState.recommendations
     val localRestoreComplete by viewModel.isLocalRestoreComplete.collectAsStateWithLifecycle()
     val recommendationsLoading = exploreRecommendationState.isRefreshing || !localRestoreComplete
+    val retryRecommendations: (() -> Unit)? = when {
+        recommendationsLoading || isBackPreview -> null
+        exploreRecommendationState.coverage == SearchCoverage.PARTIAL ||
+            exploreRecommendationState.coverage == SearchCoverage.UNAVAILABLE ->
+            { { viewModel.triggerRecommendationRefreshIfNeeded(forceRefresh = true) } }
+        else -> null
+    }
     val editorial by editorialSource.shelves.collectAsStateWithLifecycle()
     val statuses by editorialSource.shelfStatuses.collectAsStateWithLifecycle()
     val editorialExtraPages = remember { mutableStateMapOf<String, Int>() }
@@ -194,7 +206,7 @@ internal fun ExploreScreen(
                 pageRequest = null
                 return@LaunchedEffect
             }
-            val page = editorialExtraPages.getOrDefault(title, 0)
+            val page = maxOf(editorialExtraPages.getOrDefault(title, 0), editorialSource.currentPage(title))
             try {
                 val result = withContext(Dispatchers.IO) { editorialSource.loadMoreForShelf(appContext, title, page) }
                 if (collection == title && pageRequest == title) {
@@ -228,13 +240,21 @@ internal fun ExploreScreen(
         val selected = destination.settings
         val glass = rememberNavigationGlass()
         val density = LocalDensity.current
-        val direction = LocalLayoutDirection.current
         val reduceTransparency = LocalAppSettings.current.reduceTransparency
-        val motion = LocalAppMotion.current
-        val communityState = rememberLazyListState()
+        val reduceMotion = LocalAppMotion.current.reduced
         val rootScroll = rememberScrollEdgeFraction(if (tab == 0) listState else communityState)
-        var headerHeightPx by remember { mutableIntStateOf(0) }
-        val headerHeight = if (headerHeightPx > 0) with(density) { headerHeightPx.toDp() } else 144.dp
+        val titleVisible by remember(rootScroll, reduceMotion) {
+            derivedStateOf { rootScroll.value < if (reduceMotion) .72f else .5f }
+        }
+        val labels = remember { listOf("Descobrir", "Comunidade") }
+        val textMeasurer = rememberTextMeasurer()
+        val minimumPickerWidth = with(density) {
+            (labels.maxOf { textMeasurer.measure(it, style = TextStyle(fontSize = 15.sp)).size.width } * 2).toDp() + 48.dp
+        }
+        val titleHeight = with(density) {
+            textMeasurer.measure("Explorar", style = TextStyle(fontSize = 32.sp, fontWeight = FontWeight.Bold)).size.height.toDp()
+        }
+        val headerHeight = maxOf(48.dp, titleHeight) + maxOf(48.dp, 34.dp * density.fontScale) + 36.dp
         Box(Modifier.fillMaxSize()) {
             if (selected == null && tab == 1) {
                 CommunityScreen(comics, profile, onLogin, listState = communityState,
@@ -322,24 +342,25 @@ internal fun ExploreScreen(
                                         ExplorePlaceholderRow(personal, loadingTitle = selected.takeIf { index == 0 })
                                     }
                                 } else item(key = "selected_empty", contentType = "explore_empty") {
-                                    if (personal) RecommendationEmptyState()
+                                    if (personal) RecommendationEmptyState(retryRecommendations)
                                     else EditorialEmptyState(status) { retryEditorial(selected) }
                                 }
-                            } else if (!personal && entries.size < 48 && pageResults[selected] != EditorialPageResult.Exhausted) {
+                            } else if (personal && retryRecommendations != null) {
+                                item(key = "selected_retry") { RecommendationRetry(retryRecommendations) }
+                            } else if (!personal && entries.size < 48 && !editorialSource.isExhausted(selected) &&
+                                pageResults[selected] != EditorialPageResult.Exhausted) {
                                 val isLoadingMore = pageRequest == selected
                                 if (isLoadingMore) {
-                                    item(key = "selected_paging_placeholders") { ExplorePlaceholderRow(false) }
+                                    item(key = "selected_paging_placeholders") { ExplorePlaceholderRow(false, loadingTitle = "mais edições") }
                                 }
-                                item(key = "selected_load_more", contentType = "explore_load_more") {
+                                if (!isLoadingMore) item(key = "selected_load_more", contentType = "explore_load_more") {
                                     Box(Modifier.fillMaxWidth().padding(top = 4.dp), contentAlignment = Alignment.Center) {
                                         TextButton(
-                                            enabled = !isLoadingMore,
                                             onClick = { if (pageRequest != selected) pageRequest = selected },
                                             modifier = Modifier.heightIn(min = 48.dp).semantics { liveRegion = LiveRegionMode.Polite }
                                         ) {
                                             Text(
                                                 when {
-                                                    isLoadingMore -> "Buscando mais edições…"
                                                     pageResults[selected] == EditorialPageResult.Retry -> "Tentar carregar mais edições"
                                                     else -> "Carregar mais edições"
                                                 },
@@ -356,6 +377,7 @@ internal fun ExploreScreen(
                                 ExploreForYouSection(
                                     recommendations = recommendations,
                                     loading = recommendationsLoading,
+                                    onRetry = retryRecommendations,
                                     onExpand = { collection = "Para você" },
                                     onRecommendedComic = onRecommendedComic
                                 )
@@ -391,37 +413,30 @@ internal fun ExploreScreen(
             }
             if (selected == null) {
                 CompositionLocalProvider(LocalLiquidGlassBackdrop provides glass.backdrop) {
-                    Column(
-                        Modifier.fillMaxWidth().onSizeChanged { headerHeightPx = it.height }
+                    Layout(
+                        modifier = Modifier.fillMaxWidth()
+                            .semantics { paneTitle = "Explorar" }
                             .drawWithCache {
                                 val scrim = Brush.verticalGradient(
-                                    listOf(theme.bgPrimary, theme.bgPrimary.copy(alpha = .82f), theme.bgPrimary.copy(alpha = .18f))
+                                    listOf(theme.bgPrimary, theme.bgPrimary.copy(alpha = .88f), theme.bgPrimary.copy(alpha = .14f))
                                 )
                                 onDrawBehind {
                                     if (reduceTransparency) drawRect(theme.bgPrimary)
-                                    else drawRect(scrim, alpha = .28f + .65f * rootScroll.value)
+                                    else drawRect(scrim, alpha = .20f + .80f * rootScroll.value)
                                 }
-                            }
-                            .padding(horizontal = 20.dp, vertical = 16.dp),
-                        verticalArrangement = Arrangement.spacedBy(16.dp)
-                    ) {
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            },
+                        content = {
                             Text(
                                 "Explorar",
-                                Modifier.weight(1f).semantics { heading() }.graphicsLayer {
-                                    if (!motion.reduced) {
-                                        val progress = rootScroll.value
-                                        transformOrigin = TransformOrigin(
-                                            if (direction == LayoutDirection.Ltr) 0f else 1f,
-                                            .5f
-                                        )
-                                        scaleX = 1f - .20f * progress
-                                        scaleY = scaleX
-                                        translationY = -4.dp.toPx() * progress
-                                    }
+                                Modifier.then(if (titleVisible) Modifier.semantics { heading() }
+                                    else Modifier.clearAndSetSemantics { }).graphicsLayer {
+                                    alpha = if (reduceMotion) {
+                                        if (titleVisible) 1f else 0f
+                                    } else (1f - 2f * rootScroll.value).coerceAtLeast(0f)
                                 },
                                 color = theme.textPrimary, fontWeight = FontWeight.Bold, fontSize = 32.sp
                             )
+                            AppleSegmentedPicker(labels, tab, { tab = it }, Modifier.fillMaxWidth())
                             LiquidMorphingIconButton(
                                 icon = Icons.Default.Search,
                                 contentDescription = "Buscar quadrinhos",
@@ -430,7 +445,37 @@ internal fun ExploreScreen(
                                 modifier = Modifier.size(48.dp)
                             )
                         }
-                        AppleSegmentedPicker(listOf("Descobrir", "Comunidade"), tab, { tab = it }, Modifier.fillMaxWidth())
+                    ) { children, constraints ->
+                        val progress = if (reduceMotion) {
+                            if (titleVisible) 0f else 1f
+                        } else rootScroll.value
+                        val side = 16.dp.roundToPx()
+                        val gap = 8.dp.roundToPx()
+                        val width = (constraints.maxWidth - 2 * side).coerceAtLeast(0)
+                        val unconstrained = constraints.copy(minWidth = 0, minHeight = 0, maxWidth = width)
+                        val search = children[2].measure(unconstrained)
+                        val fits = width >= minimumPickerWidth.roundToPx() + search.width + gap
+                        val textWidth = (width - search.width - gap).coerceAtLeast(0)
+                        val title = children[0].measure(unconstrained.copy(maxWidth = textWidth))
+                        val rowHeight = maxOf(search.height, title.height)
+                        fun interpolate(start: Int, end: Int) = (start + (end - start) * progress).roundToInt()
+                        val squeeze = (progress * 2f).coerceAtMost(1f)
+                        val pickerWidth = if (fits) (width + (textWidth - width) * squeeze).roundToInt() else width
+                        val picker = children[1].measure(unconstrained.copy(minWidth = pickerWidth, maxWidth = pickerWidth))
+                        val top = interpolate(12.dp.roundToPx(), 4.dp.roundToPx())
+                        val titleY = top + (rowHeight - title.height) / 2
+                        val pickerY = interpolate(rowHeight + 12.dp.roundToPx(),
+                            if (fits) (search.height - picker.height).coerceAtLeast(0) / 2
+                            else search.height + 4.dp.roundToPx())
+                        val searchY = if (fits) (pickerY + (picker.height - search.height) / 2)
+                            .let { target -> interpolate((rowHeight - search.height) / 2, target) }
+                        else interpolate((rowHeight - search.height) / 2, 0)
+                        val height = top + maxOf(searchY + search.height, pickerY + picker.height) + top
+                        layout(constraints.maxWidth, height.coerceIn(constraints.minHeight, constraints.maxHeight)) {
+                            title.placeRelative(side, titleY)
+                            picker.placeRelative(side, top + pickerY)
+                            search.placeRelative(side + width - search.width, top + searchY)
+                        }
                     }
                 }
             }
@@ -442,11 +487,13 @@ internal fun ExploreScreen(
 private fun ExploreForYouSection(
     recommendations: List<RecommendedComic>,
     loading: Boolean,
+    onRetry: (() -> Unit)?,
     onExpand: () -> Unit,
     onRecommendedComic: (RecommendedComic) -> Unit
 ) {
     val theme = LocalIOS27Theme.current
-    if (recommendations.isNotEmpty()) {
+    val carousel = remember(recommendations) { PersonalizedDiscovery.carousel(recommendations) }
+    if (carousel.isNotEmpty()) {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(
                 Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(onClick = onExpand),
@@ -458,7 +505,7 @@ private fun ExploreForYouSection(
             }
             LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 items(
-                    items = recommendations.take(10),
+                    items = carousel,
                     key = { it.comic.id },
                     contentType = { "explore_poster" }
                 ) { recommendation ->
@@ -472,11 +519,12 @@ private fun ExploreForYouSection(
                     }
                 }
             }
+            if (onRetry != null) RecommendationRetry(onRetry)
         }
     } else {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Box(Modifier.heightIn(min = 48.dp), contentAlignment = Alignment.CenterStart) { SectionHeading("Para você") }
-            if (loading) ExploreLoadingShelf("Para você", personal = true) else RecommendationEmptyState()
+            if (loading) ExploreLoadingShelf("Para você", personal = true) else RecommendationEmptyState(onRetry)
         }
     }
 }
@@ -512,11 +560,25 @@ private fun ExploreCatalogSection(
                 ExplorePoster(comic, Modifier.width(112.dp), onComic, null)
             }
         }
+        if (status == EditorialShelfStatus.Partial) {
+            TextButton(onClick = onRetry) { Text("Tentar novamente", color = theme.accent) }
+        }
     }
 }
 
 @Composable
-private fun RecommendationEmptyState() {
+private fun RecommendationRetry(onRetry: () -> Unit) {
+    TextButton(onClick = onRetry, modifier = Modifier.testTag("recommendations_retry")) {
+        Text("Tentar atualizar sugestões", color = LocalIOS27Theme.current.accent)
+    }
+}
+
+@Composable
+private fun RecommendationEmptyState(onRetry: (() -> Unit)?) {
+    if (onRetry != null) {
+        RecommendationRetry(onRetry)
+        return
+    }
     Text(
         "Suas sugestões aparecem aqui com base nas leituras e nos favoritos.",
         color = LocalIOS27Theme.current.textSecondary, fontSize = 13.sp

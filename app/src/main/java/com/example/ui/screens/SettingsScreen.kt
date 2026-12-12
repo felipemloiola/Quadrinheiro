@@ -6,12 +6,14 @@ import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.AccessibilityNew
 
 import android.content.Context
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import android.util.Base64
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
@@ -77,7 +79,6 @@ import androidx.compose.material3.Text
 import coil.compose.AsyncImage
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -107,7 +108,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.model.ApiDiagnosticsReport
 import com.example.model.AppSettings
-import com.example.model.AppleAvatarPreset
 import com.example.model.AuthMode
 import com.example.model.AuthUiState
 import com.example.model.ComicEntry
@@ -115,7 +115,6 @@ import com.example.model.IOS27ThemeDef
 import com.example.model.ReaderProfile
 import com.example.model.ReadingStatus
 import com.example.model.UsernameAvailabilityStatus
-import com.example.model.UsernameValidator
 import com.example.ui.theme.AppTheme
 import com.example.ui.theme.accentThemesByDescendingHue
 import com.example.ui.theme.LocalIOS27Theme
@@ -181,14 +180,22 @@ fun SettingsTabScreen(
 
     var newTagInput by remember { mutableStateOf("") }
     var confirmClearAll by remember { mutableStateOf(false) }
-    val usernameVerification by viewModel.usernameVerification.collectAsStateWithLifecycle()
-    var nameInputDraft by remember(settingsSubPage) { mutableStateOf(profile.name) }
-    var bioInputDraft by remember(settingsSubPage) { mutableStateOf(profile.bio) }
-    var handleInputDraft by remember(settingsSubPage) { mutableStateOf(profile.handle) }
-    LaunchedEffect(profile.handle, usernameVerification.status) {
-        if (usernameVerification.status == UsernameAvailabilityStatus.IDLE) {
-            handleInputDraft = profile.handle
-        }
+    if (settingsSubPage == "profile") {
+        val verification by viewModel.usernameVerification.collectAsStateWithLifecycle()
+        ProfileEditorScreen(
+            profile = profile,
+            settings = appSettings,
+            onBack = viewModel::goBackSettings,
+            onSave = viewModel::commitProfileDraft,
+            onHandleChange = viewModel::onHandleInputChanged,
+            handleFeedback = verification.message,
+            handleCheckUnavailable = verification.status == UsernameAvailabilityStatus.UNAVAILABLE,
+            accountContent = {
+                Text("Conta e nuvem", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = s.textSecondary)
+                CloudSyncCard(viewModel)
+            }
+        )
+        return
     }
 
     val readComicsCount = remember(comics) { comics.count { it.status == ReadingStatus.READ } }
@@ -210,31 +217,32 @@ fun SettingsTabScreen(
     // Route key for current settings view (root or sub-page)
     val routeKey = viewModel.getCurrentRouteKey("settings", settingsSubPage)
 
-    var pendingCropBitmap by remember { mutableStateOf<Bitmap?>(null) }
-
-    // Gallery photo picker for Avatar
-    val avatarPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
-    ) { uri ->
-        if (uri != null) {
-            val bmp = com.example.ui.components.decodeAvatarBitmapFromUri(context, uri)
-            if (bmp != null) {
-                pendingCropBitmap = bmp
-            }
-        }
-    }
-
-    // Export / Import JSON Launchers & Android ZIP Launcher
+    val backupScope = rememberCoroutineScope()
+    val sessionStorage = remember(context) { com.example.data.SafeStorage(context.applicationContext) }
+    var backupBusy by remember { mutableStateOf(false) }
+    var requestRevision by remember { mutableStateOf<Long?>(null) }
     val exportJsonLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json")
     ) { uri ->
-        if (uri != null) {
-            try {
-                context.contentResolver.openOutputStream(uri)?.use { out ->
-                    out.write(viewModel.exportBackupJson().toByteArray(Charsets.UTF_8))
-                }
-                viewModel.showNotice("Backup JSON exportado")
-            } catch (_: Throwable) {
+        val expected = requestRevision
+        requestRevision = null
+        if (uri != null && expected == sessionStorage.currentAuthRevision()) {
+            backupBusy = true
+            backupScope.launch {
+                try {
+                    val snapshot = viewModel.exportBackupJson()
+                    withContext(Dispatchers.IO) {
+                        check(expected == sessionStorage.currentAuthRevision())
+                        checkNotNull(context.contentResolver.openOutputStream(uri, "wt")).bufferedWriter().use {
+                            it.write(snapshot)
+                        }
+                    }
+                    if (expected == sessionStorage.currentAuthRevision()) viewModel.showNotice("Backup JSON exportado")
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    viewModel.showNotice("Não foi possível salvar o backup. Verifique o destino e tente novamente.")
+                } finally { backupBusy = false }
             }
         }
     }
@@ -242,14 +250,22 @@ fun SettingsTabScreen(
     val importJsonLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
-        if (uri != null) {
-            try {
-                val text = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
-                if (!text.isNullOrBlank()) {
-                    viewModel.importBackupJson(text)
-                }
-            } catch (_: Throwable) {
-                viewModel.showNotice("Arquivo de backup inválido")
+        val expected = requestRevision
+        requestRevision = null
+        if (uri != null && expected == sessionStorage.currentAuthRevision()) {
+            backupBusy = true
+            backupScope.launch {
+                try {
+                    val text = withContext(Dispatchers.IO) {
+                        val input = checkNotNull(context.contentResolver.openInputStream(uri))
+                        input.bufferedReader().use { it.readText() }.also { require(it.isNotBlank()) }
+                    }
+                    if (expected == sessionStorage.currentAuthRevision()) viewModel.importBackupJson(text)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    viewModel.showNotice("Não foi possível ler o arquivo de backup.")
+                } finally { backupBusy = false }
             }
         }
     }
@@ -1675,465 +1691,6 @@ fun SettingsTabScreen(
                     }
                 }
 
-                // SUB-TELA 7: MEU PERFIL
-                "profile" -> {
-                    item {
-                        Column(verticalArrangement = Arrangement.spacedBy(18.dp)) {
-                            Column {
-                                Text(
-                                    text = "Identidade do colecionador e metas",
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    color = s.textSecondary
-                                )
-                                Text(
-                                    text = "Meu Perfil",
-                                    fontSize = 28.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = s.textPrimary
-                                )
-                            }
-
-                            // Cartão de Foto de Perfil + Seletor de Avatares Apple
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .contentMaterialSurface(RoundedCornerShape(24.dp))
-                                    .padding(20.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(14.dp)
-                            ) {
-                                Box {
-                                    UserAvatar(profile = profile, sizeDp = 88)
-                                    Box(
-                                        modifier = Modifier
-                                            .align(Alignment.BottomEnd)
-                                            .size(32.dp)
-                                            .liquidGlassNavSurface(CircleShape, elevation = 6.dp)
-                                            .clickable {
-                                                avatarPickerLauncher.launch(
-                                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                                )
-                                            },
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.CameraAlt,
-                                            contentDescription = "Enviar foto do aparelho",
-                                            tint = s.textPrimary,
-                                            modifier = Modifier.size(15.dp)
-                                        )
-                                    }
-                                }
-
-                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                    Text(
-                                        text = if (isGuest) "Convidado" else profile.name.ifBlank { "Leitor" },
-                                        fontSize = 16.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = s.textPrimary
-                                    )
-                                    Text(
-                                        text = "${profile.handle.ifBlank { "@leitor" }} • ${profile.favoriteUniverse.ifBlank { "Colecionador" }}",
-                                        fontSize = 12.sp,
-                                        color = s.textSecondary
-                                    )
-                                }
-
-                                if (profile.avatarUrl.isNotBlank()) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        // PROFILE_SINGLE_PHOTO_ACTION_V11: use the camera beside the avatar.
-
-                                        Row(
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .height(40.dp)
-                                                .clip(RoundedCornerShape(999.dp))
-                                                .background(
-                                                    Color(0xFFF43F5E).copy(
-                                                        alpha = if (s.isLight) 0.10f else 0.14f
-                                                    )
-                                                )
-                                                .border(
-                                                    width = 0.8.dp,
-                                                    color = Color(0xFFF43F5E).copy(alpha = 0.28f),
-                                                    shape = RoundedCornerShape(999.dp)
-                                                )
-                                                .clickable {
-                                                    viewModel.updateProfile { it.copy(avatarUrl = "") }
-                                                    viewModel.showNotice("Foto removida")
-                                                }
-                                                .padding(horizontal = 14.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.Center
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Default.DeleteOutline,
-                                                contentDescription = null,
-                                                tint = Color(0xFFF87171),
-                                                modifier = Modifier.size(15.dp)
-                                            )
-                                            Spacer(modifier = Modifier.width(6.dp))
-                                            Text(
-                                                text = "Remover foto",
-                                                fontSize = 12.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = Color(0xFFF87171),
-                                                maxLines = 1,
-                                                softWrap = false,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-                                    }
-                                } else {
-                                    // PROFILE_SINGLE_PHOTO_ACTION_V11: use the camera beside the avatar.
-                                }
-
-                                if (profile.avatarUrl.isBlank()) {
-                                    HorizontalDivider(color = mat.dividerColor, thickness = 0.5.dp)
-
-                                    Text(
-                                        text = "Acabamento do emblema quando sem foto",
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = s.textSecondary
-                                    )
-
-                                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                        AppleAvatarPreset.entries.forEach { preset ->
-                                            val active = profile.avatarPreset == preset.id
-                                            val startC = if (preset == AppleAvatarPreset.THEME) themeColors.accent else preset.startColor
-                                            val endC = if (preset == AppleAvatarPreset.THEME) themeColors.accentSecondary else preset.endColor
-                                            val avgLum = (
-                                                (0.2126f * startC.red + 0.7152f * startC.green + 0.0722f * startC.blue) +
-                                                    (0.2126f * endC.red + 0.7152f * endC.green + 0.0722f * endC.blue)
-                                                ) * 0.5f
-                                            val checkTint = if (avgLum > 0.55f) Color(0xFF0A0A0E) else Color.White
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(32.dp)
-                                                    .clip(CircleShape)
-                                                    .background(
-                                                        Brush.linearGradient(listOf(startC, endC))
-                                                    )
-                                                    .border(
-                                                        width = if (active) 2.dp else 0.8.dp,
-                                                        color = if (active) s.textPrimary else s.textSecondary.copy(alpha = 0.25f),
-                                                        shape = CircleShape
-                                                    )
-                                                    .clickable {
-                                                        viewModel.updateProfile { it.copy(avatarPreset = preset.id) }
-                                                    },
-                                                contentAlignment = Alignment.Center
-                                            ) {
-                                                if (active) {
-                                                    Icon(
-                                                        imageVector = Icons.Default.Check,
-                                                        contentDescription = null,
-                                                        tint = checkTint,
-                                                        modifier = Modifier.size(14.dp)
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
-                            // Informações do leitor
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text(
-                                    text = "Informações do leitor",
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = s.textSecondary,
-                                    modifier = Modifier.padding(horizontal = 4.dp)
-                                )
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .contentMaterialSurface(RoundedCornerShape(24.dp))
-                                        .padding(16.dp),
-                                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                                ) {
-                                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                        Text("Nome de exibição", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = s.textSecondary)
-                                        AppleTextField(
-                                            value = nameInputDraft,
-                                            onChange = { v ->
-                                                nameInputDraft = v
-                                                viewModel.updateProfile { it.copy(name = v) }
-                                            },
-                                            placeholder = "Seu nome",
-                                            leadingIcon = Icons.Default.Person
-                                        )
-                                    }
-                                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                        val showVerificationFeedback =
-                                            usernameVerification.status != UsernameAvailabilityStatus.IDLE
-                                        val positiveColor = Color(0xFF34C759)
-                                        val negativeColor = Color(0xFFFF3B30)
-                                        val statusColor = when {
-                                            usernameVerification.isPositive -> positiveColor
-                                            usernameVerification.isNegative -> negativeColor
-                                            else -> themeColors.accent
-                                        }
-                                        val statusBadgeLabel = when (usernameVerification.status) {
-                                            UsernameAvailabilityStatus.AVAILABLE_OWNED,
-                                            UsernameAvailabilityStatus.AVAILABLE_NEW -> "Disponível"
-                                            UsernameAvailabilityStatus.TAKEN -> "Em uso"
-                                            UsernameAvailabilityStatus.INVALID -> "Inválido"
-                                            UsernameAvailabilityStatus.CHECKING -> "Verificando"
-                                            UsernameAvailabilityStatus.IDLE -> ""
-                                        }
-
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Text(
-                                                text = "Identificador (@usuario)",
-                                                fontSize = 12.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = s.textSecondary
-                                            )
-                                            if (showVerificationFeedback) {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .testTag("username_verification_badge")
-                                                        .clip(RoundedCornerShape(999.dp))
-                                                        .background(statusColor.copy(alpha = 0.16f))
-                                                        .border(
-                                                            width = 0.8.dp,
-                                                            color = statusColor.copy(alpha = 0.42f),
-                                                            shape = RoundedCornerShape(999.dp)
-                                                        )
-                                                        .padding(horizontal = 8.dp, vertical = 3.dp),
-                                                    contentAlignment = Alignment.Center
-                                                ) {
-                                                    Row(
-                                                        verticalAlignment = Alignment.CenterVertically,
-                                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                                    ) {
-                                                        when {
-                                                            usernameVerification.isChecking -> {
-                                                                LoadingSpinner(
-                                                                    modifier = Modifier.size(10.dp),
-                                                                    strokeWidth = 1.5.dp,
-                                                                    color = statusColor
-                                                                )
-                                                            }
-                                                            usernameVerification.isPositive -> {
-                                                                Icon(
-                                                                    imageVector = Icons.Default.Check,
-                                                                    contentDescription = "Positivo: nome de usuário disponível",
-                                                                    tint = statusColor,
-                                                                    modifier = Modifier.size(11.dp)
-                                                                )
-                                                            }
-                                                            usernameVerification.isNegative -> {
-                                                                Icon(
-                                                                    imageVector = Icons.Default.Close,
-                                                                    contentDescription = "Negativo: nome de usuário indisponível",
-                                                                    tint = statusColor,
-                                                                    modifier = Modifier.size(11.dp)
-                                                                )
-                                                            }
-                                                        }
-                                                        Text(
-                                                            text = statusBadgeLabel,
-                                                            fontSize = 10.5.sp,
-                                                            fontWeight = FontWeight.Bold,
-                                                            color = statusColor
-                                                        )
-                                                    }
-                                                }
-                                            }
-                                        }
-
-                                        AppleTextField(
-                                            value = handleInputDraft,
-                                            onChange = { v ->
-                                                val cleaned = v.lowercase().replace(Regex("[^a-z0-9_.-@]"), "")
-                                                val formatted = if (cleaned.startsWith("@")) {
-                                                    "@" + cleaned.removePrefix("@").replace("@", "").take(30)
-                                                } else {
-                                                    "@" + cleaned.replace("@", "").take(30)
-                                                }
-                                                handleInputDraft = formatted
-                                                viewModel.onHandleInputChanged(formatted)
-                                            },
-                                            placeholder = "@seu_usuario"
-                                        )
-
-                                        if (showVerificationFeedback && usernameVerification.message.isNotBlank()) {
-                                            Row(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .testTag("username_verification_message")
-                                                    .padding(horizontal = 2.dp, vertical = 2.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                            ) {
-                                                when {
-                                                    usernameVerification.isPositive -> {
-                                                        Icon(
-                                                            imageVector = Icons.Default.Check,
-                                                            contentDescription = null,
-                                                            tint = positiveColor,
-                                                            modifier = Modifier.size(13.dp)
-                                                        )
-                                                    }
-                                                    usernameVerification.isNegative -> {
-                                                        Icon(
-                                                            imageVector = Icons.Default.Close,
-                                                            contentDescription = null,
-                                                            tint = negativeColor,
-                                                            modifier = Modifier.size(13.dp)
-                                                        )
-                                                    }
-                                                }
-                                                Text(
-                                                    text = usernameVerification.message,
-                                                    fontSize = 11.5.sp,
-                                                    fontWeight = FontWeight.Medium,
-                                                    color = statusColor
-                                                )
-                                            }
-                                        }
-                                    }
-                                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                        Text("Biografia / Frase do leitor", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = s.textSecondary)
-                                        AppleTextField(
-                                            value = bioInputDraft,
-                                            onChange = { v ->
-                                                bioInputDraft = v
-                                                viewModel.updateProfile { it.copy(bio = v) }
-                                            },
-                                            placeholder = "Ex: Fã de Vertigo, mangás seinen e edições definitivas"
-                                        )
-                                    }
-
-                                    HorizontalDivider(color = mat.dividerColor, thickness = 0.5.dp)
-
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text("Editora ou universo favorito", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = s.textPrimary)
-                                            Text("Destacado no cabeçalho do seu perfil", fontSize = 12.sp, color = s.textSecondary)
-                                        }
-                                        AppleMenuPicker(
-                                            value = profile.favoriteUniverse,
-                                            onChange = { v -> viewModel.updateProfile { it.copy(favoriteUniverse = v) } },
-                                            options = listOf(
-                                                SegmentOption("DC / Vertigo", "DC / Vertigo"),
-                                                SegmentOption("Marvel Comics", "Marvel Comics"),
-                                                SegmentOption("Mangá & Seinen", "Mangá & Seinen"),
-                                                SegmentOption("Image & Indie", "Image & Indie"),
-                                                SegmentOption("Quadrinhos Nacionais", "HQs Nacionais"),
-                                                SegmentOption("Franco-Belga / Europeu", "Europeu")
-                                            )
-                                        )
-                                    }
-                                }
-                            }
-
-                            // Metas de Leitura
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text(
-                                    text = "Metas de leitura",
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = s.textSecondary,
-                                    modifier = Modifier.padding(horizontal = 4.dp)
-                                )
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .contentMaterialSurface(RoundedCornerShape(24.dp))
-                                        .padding(16.dp),
-                                    verticalArrangement = Arrangement.spacedBy(14.dp)
-                                ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text("Meta anual (${profile.yearlyGoal} HQs)", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = s.textPrimary)
-                                            Text("$readComicsCount concluídos em 2026", fontSize = 12.sp, color = s.textSecondary)
-                                        }
-                                        AppleStepper(
-                                            value = profile.yearlyGoal,
-                                            min = 1,
-                                            max = 365,
-                                            step = 1,
-                                            onChange = { v -> viewModel.updateProfile { it.copy(yearlyGoal = v) } }
-                                        )
-                                    }
-
-                                    HorizontalDivider(color = mat.dividerColor, thickness = 0.5.dp)
-
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text("Meta diária (${profile.dailyPagesGoal} págs)", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = s.textPrimary)
-                                            Text("Pressione e segure o Stepper para ajuste rápido", fontSize = 12.sp, color = s.textSecondary)
-                                        }
-                                        AppleStepper(
-                                            value = profile.dailyPagesGoal,
-                                            min = 5,
-                                            max = 300,
-                                            step = 5,
-                                            onChange = { v -> viewModel.updateProfile { it.copy(dailyPagesGoal = v) } }
-                                        )
-                                    }
-
-                                    HorizontalDivider(color = mat.dividerColor, thickness = 0.5.dp)
-
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                                            Text("Exibir progresso da meta em Lendo Agora", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = s.textPrimary)
-                                            Text("Mostra o cartão de acompanhamento anual na tela inicial", fontSize = 12.sp, color = s.textSecondary)
-                                        }
-                                        AppleToggle(
-                                            checked = profile.showGoalOnHome,
-                                            onChange = { v -> viewModel.updateProfile { it.copy(showGoalOnHome = v) } }
-                                        )
-                                    }
-                                }
-                            }
-
-                            // Sincronização na Nuvem (Google & Firebase)
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text(
-                                    text = "Conta e nuvem",
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = s.textSecondary,
-                                    modifier = Modifier.padding(horizontal = 4.dp)
-                                )
-                                CloudSyncCard(viewModel = viewModel)
-                            }
-                        }
-                    }
-                }
-
                 // SUB-TELA 8: BACKUP E ARMAZENAMENTO
                 "backupConfig" -> {
                     item { StorageSettingsCard() }
@@ -2164,7 +1721,10 @@ fun SettingsTabScreen(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clickable { exportJsonLauncher.launch("quadrinheiro-backup.json") }
+                                        .clickable(enabled = !backupBusy && requestRevision == null, role = Role.Button) {
+                                            requestRevision = sessionStorage.currentAuthRevision()
+                                            exportJsonLauncher.launch("quadrinheiro-backup.json")
+                                        }
                                         .padding(16.dp),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
@@ -2187,7 +1747,10 @@ fun SettingsTabScreen(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clickable { importJsonLauncher.launch(arrayOf("application/json", "text/plain", "*/*")) }
+                                        .clickable(enabled = !backupBusy && requestRevision == null, role = Role.Button) {
+                                            requestRevision = sessionStorage.currentAuthRevision()
+                                            importJsonLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                                        }
                                         .padding(16.dp),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
@@ -2303,17 +1866,7 @@ fun SettingsTabScreen(
                 modifier = Modifier.align(Alignment.TopStart).padding(start = 16.dp, top = 12.dp))
         }
 
-        pendingCropBitmap?.let { bmpToCrop ->
-            com.example.ui.components.ProfilePhotoCropModal(
-                bitmap = bmpToCrop,
-                onDismiss = { pendingCropBitmap = null },
-                onConfirmCrop = { croppedB64 ->
-                    pendingCropBitmap = null
-                    viewModel.updateProfile { it.copy(avatarUrl = croppedB64) }
-                    viewModel.showNotice("Foto de perfil salva na sua conta")
-                }
-            )
-        }
+
     }
 }
 

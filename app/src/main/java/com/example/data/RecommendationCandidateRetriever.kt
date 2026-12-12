@@ -1,14 +1,13 @@
 package com.example.data
 
-import com.example.model.AppSettings
 import com.example.model.ComicEntry
-import com.example.model.ReadingStatus
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import com.example.data.MultiApiSearchEngine.SearchCoverage
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import java.security.MessageDigest
 
 /**
  * Representa uma recomendação com pontuação, fonte do sinal e motivo em português.
@@ -95,18 +94,18 @@ object RecommendationCandidateRetriever {
     @Volatile
     private var memoryPool: MemoryPoolCache? = null
 
-    fun isCacheValid(currentHash: String, ownerUid: String = ""): Boolean {
-        val cached = memoryPool ?: return false
-        val matchesOwner = ownerUid.isBlank() || cached.ownerUid == ownerUid
-        return matchesOwner &&
-            currentHash == cached.hash &&
-            (System.currentTimeMillis() - cached.timestamp) < TTL_MS &&
-            cached.pool.isNotEmpty()
-    }
+    private fun cachedPool(currentHash: String, ownerUid: String): MemoryPoolCache? =
+        memoryPool?.takeIf { cached ->
+            cached.ownerUid == ownerUid && currentHash == cached.hash &&
+                System.currentTimeMillis() - cached.timestamp < TTL_MS
+        }
+
+    fun isCacheValid(currentHash: String, ownerUid: String = ""): Boolean =
+        cachedPool(currentHash, ownerUid) != null
 
     fun getCachedPool(ownerUid: String = ""): List<ComicEntry> {
         val cached = memoryPool ?: return emptyList()
-        if (ownerUid.isNotBlank() && cached.ownerUid != ownerUid) return emptyList()
+        if (cached.ownerUid != ownerUid) return emptyList()
         return cached.pool
     }
 
@@ -123,17 +122,22 @@ object RecommendationCandidateRetriever {
         memoryPool = null
     }
 
-    /**
-     * Até 12 sinais, com duas consultas simultâneas e 4500ms por consulta.
-     * Retém lotes parciais; a seleção persistida evita repetir a busca ao navegar.
-     */
+    /** Coverage records whether the observed pool is sufficient to persist. */
+    data class CandidateResult(val items: List<ComicEntry>, val coverage: SearchCoverage)
+
     suspend fun retrieveCandidates(
         taste: UserTasteProfile,
         searchEngine: MultiApiSearchEngine,
         ownerUid: String = ""
-    ): List<ComicEntry> = withContext(Dispatchers.IO) {
-        if (isCacheValid(taste.tasteHash, ownerUid)) {
-            return@withContext getCachedPool(ownerUid)
+    ): List<ComicEntry> = retrieveCandidateResult(taste, searchEngine, ownerUid).items
+
+    suspend fun retrieveCandidateResult(
+        taste: UserTasteProfile,
+        searchEngine: MultiApiSearchEngine,
+        ownerUid: String = ""
+    ): CandidateResult = withContext(Dispatchers.IO) {
+        cachedPool(taste.tasteHash, ownerUid)?.let { cached ->
+            return@withContext CandidateResult(cached.pool, SearchCoverage.COMPLETE)
         }
 
         val queries = mutableListOf<String>()
@@ -154,7 +158,7 @@ object RecommendationCandidateRetriever {
         queries += taste.favoriteUniverse
         val limitedQueries = queries.map(String::trim).filter(String::isNotBlank).distinct().take(16)
         if (limitedQueries.isEmpty()) {
-            return@withContext emptyList()
+            return@withContext CandidateResult(emptyList(), SearchCoverage.COMPLETE)
         }
 
         val prefersManga = taste.favoriteUniverse.contains("Mang", true) ||
@@ -166,41 +170,46 @@ object RecommendationCandidateRetriever {
             async(Dispatchers.IO) {
                 permits.acquire()
                 try {
-                    var partialBatch = emptyList<ComicEntry>()
-                    withTimeoutOrNull(5000L) {
-                        runCatching {
-                            searchEngine.searchOnlineProgressive(
-                                q,
-                                searchLanguage = "PT",
-                                provider = primaryProvider
-                            ).collect { batch ->
-                                if (batch.isNotEmpty()) {
-                                    partialBatch = batch
+                    suspend fun search(provider: String, timeout: Long): CandidateResult {
+                        var batch = emptyList<ComicEntry>()
+                        var coverage = SearchCoverage.UNAVAILABLE
+                        val completed = try {
+                            withTimeoutOrNull(timeout) {
+                                searchEngine.searchCandidates(q, provider) { coverage = it }.collect {
+                                    if (it.isNotEmpty()) batch = it
                                 }
-                            }
-                        }
+                                true
+                            } == true
+                        } catch (cancel: CancellationException) { throw cancel }
+                        catch (_: Exception) { false }
+                        if (!completed && batch.isNotEmpty()) coverage = SearchCoverage.PARTIAL
+                        return CandidateResult(batch, coverage)
                     }
-                    if (partialBatch.isEmpty()) {
-                        withTimeoutOrNull(4000L) {
-                            runCatching {
-                                searchEngine.searchOnlineProgressive(
-                                    q,
-                                    searchLanguage = "PT",
-                                    provider = "VERIFIED_COMICS"
-                                ).collect { batch ->
-                                    if (batch.isNotEmpty()) partialBatch = batch
-                                }
-                            }
+
+                    val primary = search(primaryProvider, 5000L)
+                    if (primary.items.isNotEmpty()) primary else {
+                        val fallback = search("VERIFIED_COMICS", 4000L)
+                        val coverage = when {
+                            primary.coverage == SearchCoverage.COMPLETE && fallback.coverage == SearchCoverage.COMPLETE ->
+                                SearchCoverage.COMPLETE
+                            primary.coverage == SearchCoverage.UNAVAILABLE && fallback.coverage == SearchCoverage.UNAVAILABLE ->
+                                SearchCoverage.UNAVAILABLE
+                            else -> SearchCoverage.PARTIAL
                         }
+                        fallback.copy(coverage = coverage)
                     }
-                    partialBatch
                 } finally { permits.release() }
             }
         }
 
-        val allResults = queryDeferreds.awaitAll().flatten()
-        val deduplicated = CatalogSearchPolicy.deduplicateByCanonicalWork(allResults, "PT")
-        updateCache(taste.tasteHash, deduplicated, ownerUid)
-        deduplicated
+        val batches = queryDeferreds.awaitAll()
+        val deduplicated = CatalogSearchPolicy.deduplicateByCanonicalWork(batches.flatMap { it.items }, "PT")
+        val coverage = when {
+            batches.all { it.coverage == SearchCoverage.COMPLETE } -> SearchCoverage.COMPLETE
+            batches.all { it.coverage == SearchCoverage.UNAVAILABLE } -> SearchCoverage.UNAVAILABLE
+            else -> SearchCoverage.PARTIAL
+        }
+        if (coverage == SearchCoverage.COMPLETE) updateCache(taste.tasteHash, deduplicated, ownerUid)
+        CandidateResult(deduplicated, coverage)
     }
 }
