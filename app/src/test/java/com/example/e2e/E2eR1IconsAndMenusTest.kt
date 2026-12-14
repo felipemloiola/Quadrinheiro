@@ -1,5 +1,6 @@
 package com.example.e2e
 
+import androidx.compose.ui.platform.testTag
 import android.view.View
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.background
@@ -190,7 +191,8 @@ class E2eR1IconsAndMenusTest {
         }
         compose.onNodeWithContentDescription("Opções da lista").assertIsDisplayed().performClick()
         compose.onNodeWithTag("retained_glass_menu").assertIsDisplayed()
-        compose.onNodeWithText("Adicionar HQs").assertIsDisplayed()
+        compose.onNode(androidx.compose.ui.test.hasText("Adicionar HQs") and
+            androidx.compose.ui.test.hasAnyAncestor(androidx.compose.ui.test.hasTestTag("retained_glass_menu"))).assertIsDisplayed()
         compose.onNodeWithText("Destacar na Biblioteca").assertIsDisplayed()
         compose.onNodeWithText("Excluir lista").assertIsDisplayed()
     }
@@ -840,15 +842,17 @@ class E2eR1IconsAndMenusTest {
     }
 
     @Test
+    @Config(sdk = [31])
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
     fun f3_t1_retainedGlassMenuDoesNotRenderDarkScrimBehindMenu() {
-        var hostView: View? = null
+
         compose.setContent {
             E2eThemeHost(
                 settings = AppSettings(reduceMotion = true, reduceTransparency = true, colorScheme = "light"),
                 backdropBackground = Color.White,
-                onHostViewReady = { hostView = it }
+
             ) {
-                Box(Modifier.fillMaxSize().background(Color.White).padding(top = 140.dp, start = 40.dp)) {
+                Box(Modifier.fillMaxSize().testTag("scrim_probe").background(Color.White).padding(top = 140.dp, start = 40.dp)) {
                     AppleMenuPicker(
                         options = listOf(
                             SegmentOption("A", "Opção A"),
@@ -862,9 +866,7 @@ class E2eR1IconsAndMenusTest {
         }
         compose.onNodeWithText("Opção A").performClick()
         compose.onNodeWithTag("retained_glass_menu").assertIsDisplayed()
-        val view = requireNotNull(hostView)
-        val bmp = android.graphics.Bitmap.createBitmap(view.width, view.height, android.graphics.Bitmap.Config.ARGB_8888)
-        view.draw(android.graphics.Canvas(bmp))
+        val bmp = compose.onNodeWithTag("scrim_probe").windowPixels()
         // Sample top-left corner well outside the menu bounds: luminance must stay near 1.0 (no dark dim overlay)
         val lum = E2eTestHarness.relativeLuminance(bmp.getPixel(8, 8))
         assertTrue("Background outside RetainedGlassMenu must not be dimmed (lum=$lum)", lum > 0.90)

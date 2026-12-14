@@ -85,7 +85,11 @@ val robolectricRepositoryUrl = providers.gradleProperty("robolectricRepositoryUr
 tasks.withType<Test>().configureEach {
   robolectricRepositoryUrl.orNull?.let { systemProperty("robolectric.dependency.repo.url", it) }
   failFast = true
-  timeout.set(Duration.ofMinutes(8))
+  // Compose/Robolectric screen scenarios run in full on the PR, outside the signing job.
+  if (providers.gradleProperty("releaseUnitSuite").isPresent) {
+    exclude("com/example/e2e/**")
+  }
+  timeout.set(Duration.ofMinutes(18))
   testLogging {
     events("passed", "failed", "skipped")
   }

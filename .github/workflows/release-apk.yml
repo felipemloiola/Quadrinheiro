@@ -121,7 +121,7 @@ jobs:
           if [ -z "$task" ]; then echo '::error::Nenhuma tarefa de testes compatível foi encontrada.'; exit 1; fi
           echo "Tarefa de testes selecionada: :app:$task" | tee ci-reports/selected-tests.txt
           echo "Test task selected: :app:$task; local Auth/Firestore emulators; production rules unchanged." >> "$GITHUB_STEP_SUMMARY"
-          firebase emulators:exec --project demo-no-project --config firebase.ci.json --only auth,firestore --non-interactive "gradle :app:$task :app:assembleRelease -PreleaseVersionCode=$VERSION_CODE -PreleaseVersionName=$VERSION_NAME --no-daemon --console=plain"
+          firebase emulators:exec --project demo-no-project --config firebase.ci.json --only auth,firestore --non-interactive "gradle :app:$task :app:assembleRelease -PreleaseUnitSuite=true -PreleaseVersionCode=$VERSION_CODE -PreleaseVersionName=$VERSION_NAME --no-daemon --console=plain"
       - name: Upload test diagnostics
         if: always()
         uses: actions/upload-artifact@v4
