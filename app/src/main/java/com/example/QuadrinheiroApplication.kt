@@ -1,6 +1,10 @@
 package com.example
 
 import android.app.Application
+import androidx.work.Configuration
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import coil.ImageLoader
 import coil.ImageLoaderFactory
 import coil.disk.DiskCache
@@ -10,14 +14,16 @@ import com.example.data.RejectHeifAvifDecoderFactory
 import com.example.data.ImageMemoryPolicy
 
 /** One lazy loader/cache for activities and widgets, including a cold widget process. */
-class QuadrinheiroApplication : Application(), ImageLoaderFactory {
+class QuadrinheiroApplication : Application(), ImageLoaderFactory, Configuration.Provider {
+    override val workManagerConfiguration by lazy { Configuration.Builder().build() }
     override fun onCreate() {
         super.onCreate()
         if(com.example.data.CloudCacheRecovery.needsReview(this))return
         // Filesystem migrations run on CacheMaintenance's IO scope, never on first draw.
         com.example.data.CacheMaintenance.schedule(this)
-        com.example.data.ShowcaseDataSeeder.seedIfNecessary(this)
-        runCatching { LauncherAppearance.schedule(this) }
+        CoroutineScope(Dispatchers.IO).launch {
+            runCatching { LauncherAppearance.schedule(this@QuadrinheiroApplication) }
+        }
     }
 
     override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {

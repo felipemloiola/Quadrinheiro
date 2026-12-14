@@ -15,6 +15,9 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -23,6 +26,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -31,7 +35,6 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.BarChart
@@ -47,6 +50,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -66,6 +70,15 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -79,31 +92,22 @@ import com.example.model.AppSettings
 import com.example.model.ComicEntry
 import com.example.model.ReaderProfile
 import com.example.model.ReadingStatus
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.runtime.CompositionLocalProvider
 import com.example.ui.components.AppleActivityRingsGauge
 import com.example.ui.components.AppleSegmentedPicker
-import com.example.ui.components.LiquidGlassCircleButton
-import com.example.ui.components.LiquidGlassPillButton
-import com.example.ui.components.LocalLiquidGlassBackdrop
 import com.example.ui.components.LucideIcons
 import com.example.ui.components.SegmentOption
 import com.example.ui.components.contentMaterialSurface
 import com.example.ui.components.liquidGlassNavSurface
-import com.example.ui.components.liquidGlassPanelSurface
-import com.example.ui.components.rememberAppHaptics
-import com.example.ui.components.tactileCardPress
 import com.example.ui.theme.AppTheme
 import com.example.ui.theme.LocalAppleMaterials
 import com.example.ui.theme.LocalIOS27Theme
 import com.example.ui.theme.LocalIsDarkTheme
+import androidx.compose.ui.graphics.graphicsLayer
 import com.example.ui.theme.SpaceGroteskTabularFamily
-import com.kyant.backdrop.backdrops.layerBackdrop
-import com.kyant.backdrop.backdrops.rememberLayerBackdrop
-import com.kyant.shapes.ContinuousRoundedRectangle
 import androidx.compose.ui.graphics.lerp
 import java.util.Calendar
 import java.util.Locale
+import java.text.SimpleDateFormat
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -200,6 +204,11 @@ data class ReadingStatisticsSummary(
     val queueComicsCount: Int,
     val yearlyGoal: Int,
     val totalPagesRead: Int,
+    val year: Int,
+    val comicsReadThisYear: Int,
+    val pagesReadThisYear: Int,
+    val recordedCompletionsToday: Int,
+    val recordedCompletionsThisWeek: Int,
     val currentMonthIndex: Int,
     val currentMonthPages: Int,
     val currentMonthComics: Int,
@@ -226,12 +235,23 @@ fun computeReadingStatistics(
     profile: ReaderProfile,
     accentColor: Color,
     secondaryColor: Color,
-    categoryPalette: List<Color> = emptyList()
+    categoryPalette: List<Color> = emptyList(),
+    calendar: Calendar = Calendar.getInstance()
 ): ReadingStatisticsSummary {
-    val cal = Calendar.getInstance()
-    val currentYear = 2026
-    val currentMonthZeroBased = cal.get(Calendar.MONTH).coerceIn(0, 11)
-    val dayOfYear = cal.get(Calendar.DAY_OF_YEAR).coerceIn(1, 365)
+    val currentYear = calendar.get(Calendar.YEAR)
+    val currentMonthZeroBased = calendar.get(Calendar.MONTH)
+    val dayOfYear = calendar.get(Calendar.DAY_OF_YEAR)
+    val daysThisYear = calendar.getActualMaximum(Calendar.DAY_OF_YEAR)
+    val dateFormat = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
+        timeZone = calendar.timeZone
+        isLenient = false
+    }
+    val today = dateFormat.format(calendar.time)
+    val monday = (calendar.clone() as Calendar).apply {
+        val daysSinceMonday = (get(Calendar.DAY_OF_WEEK) + 5) % 7
+        add(Calendar.DAY_OF_MONTH, -daysSinceMonday)
+    }
+    val startOfWeek = dateFormat.format(monday.time)
 
     val monthShortLabels = listOf("Jan", "Fev", "Mar", "Abr", "Mai", "Jun", "Jul", "Ago", "Set", "Out", "Nov", "Dez")
     val monthSingleLetters = listOf("J", "F", "M", "A", "M", "J", "J", "A", "S", "O", "N", "D")
@@ -242,6 +262,9 @@ fun computeReadingStatistics(
 
     val pagesByMonth = IntArray(12)
     val comicsByMonth = IntArray(12)
+    val entriesByMonth = IntArray(12)
+    var recordedCompletionsToday = 0
+    var recordedCompletionsThisWeek = 0
 
     var readCount = 0
     var readingCount = 0
@@ -279,22 +302,25 @@ fun computeReadingStatistics(
 
     // Distribuição mensal (Jan..Dez) para obras Lidas ou Lendo
     for (comic in engagedComics) {
-        val rawDate = comic.readDate.ifBlank { comic.addedAt.take(10) }
-        val parts = rawDate.split("-")
-        val parsedMonth = parts.getOrNull(1)?.toIntOrNull()
-        val mIdx = if (parsedMonth != null && parsedMonth in 1..12) {
-            parsedMonth - 1
-        } else {
-            currentMonthZeroBased
-        }
+        val loggedDate = comic.readDate.take(10)
+        val entryDate = loggedDate.ifBlank { comic.addedAt.take(10) }
         val contributedPages = when (comic.status) {
             ReadingStatus.READ -> comic.pageCount.coerceAtLeast(0)
             ReadingStatus.READING -> comic.currentPage.coerceAtLeast(0)
             ReadingStatus.WANT_TO_READ -> 0
         }
-        pagesByMonth[mIdx] += contributedPages
-        if (comic.status == ReadingStatus.READ) {
-            comicsByMonth[mIdx] += 1
+        val parsed = runCatching { dateFormat.parse(entryDate) }.getOrNull()
+        if (parsed != null && dateFormat.format(parsed) == entryDate && entryDate <= today) {
+            if (entryDate.startsWith("$currentYear-")) {
+                val month = entryDate.substring(5, 7).toInt() - 1
+                pagesByMonth[month] += contributedPages
+                entriesByMonth[month]++
+                if (comic.status == ReadingStatus.READ && loggedDate.isNotBlank()) comicsByMonth[month]++
+            }
+            if (comic.status == ReadingStatus.READ && loggedDate.isNotBlank()) {
+                if (loggedDate == today) recordedCompletionsToday++
+                if (loggedDate >= startOfWeek) recordedCompletionsThisWeek++
+            }
         }
 
         // Formatos canônicos: Encadernados (TPB), Mangás, Edições Especiais/Capa Dura, Mensais (Grampo)
@@ -339,14 +365,9 @@ fun computeReadingStatistics(
     }
 
     val currentMonthPages = pagesByMonth[activeMonthIdx]
-    val currentMonthComics = max(
-        comicsByMonth[activeMonthIdx],
-        engagedComics.count {
-            val d = it.readDate.ifBlank { it.addedAt.take(10) }
-            val m = d.split("-").getOrNull(1)?.toIntOrNull()
-            (m != null && m - 1 == activeMonthIdx)
-        }
-    )
+    val currentMonthComics = entriesByMonth[activeMonthIdx]
+    val comicsThisYear = comicsByMonth.sum()
+    val pagesThisYear = pagesByMonth.sum()
 
     // Ritmo diário (baseado na janela ativa de 30 dias ou média do ano)
     val activeDaysWindow = 30
@@ -361,17 +382,17 @@ fun computeReadingStatistics(
 
     // Meses ativos no ano (para o 3º anel de Constância do Apple Fitness)
     val activeMonthsRaw = (0..11).count { comicsByMonth[it] > 0 || pagesByMonth[it] > 0 }
-    val activeMonthsCount = if (engagedComics.isNotEmpty()) activeMonthsRaw.coerceAtLeast(1) else 0
+    val activeMonthsCount = activeMonthsRaw
 
     // Projeção anual inteligente
     val activeMonthsDivisor = activeMonthsCount.coerceAtLeast(1)
-    val elapsedYearFraction = (dayOfYear.toFloat() / 365f).coerceIn(0.15f, 1f)
-    val rawProjected = if (readCount > 0) {
+    val elapsedYearFraction = (dayOfYear.toFloat() / daysThisYear).coerceIn(0.15f, 1f)
+    val rawProjected = if (comicsThisYear > 0) {
         max(
-            readCount,
+            comicsThisYear,
             max(
-                (readCount.toFloat() / elapsedYearFraction).roundToInt(),
-                ((readCount.toFloat() / activeMonthsDivisor.toFloat()) * 12f * 0.65f).roundToInt()
+                (comicsThisYear.toFloat() / elapsedYearFraction).roundToInt(),
+                ((comicsThisYear.toFloat() / activeMonthsDivisor.toFloat()) * 12f * 0.65f).roundToInt()
             )
         )
     } else if (readingCount > 0) {
@@ -380,10 +401,10 @@ fun computeReadingStatistics(
         0
     }
 
-    val isGoalOnTrack = rawProjected >= yearlyGoal || readCount >= yearlyGoal || dailyPace >= dailyGoal
+    val isGoalOnTrack = rawProjected >= yearlyGoal || comicsThisYear >= yearlyGoal || dailyPace >= dailyGoal
     val projectionMessage = when {
-        readCount >= yearlyGoal ->
-            "Meta anual de $yearlyGoal obras concluída com sucesso! ($readCount lidas em $currentYear)"
+        comicsThisYear >= yearlyGoal ->
+            "Meta anual de $yearlyGoal obras concluída com sucesso! ($comicsThisYear lidas em $currentYear)"
         rawProjected >= yearlyGoal ->
             "No ritmo atual, você fechará $currentYear com ~$rawProjected quadrinhos (+${rawProjected - yearlyGoal} acima da meta)."
         rawProjected > 0 ->
@@ -479,6 +500,11 @@ fun computeReadingStatistics(
         queueComicsCount = queueCount,
         yearlyGoal = yearlyGoal,
         totalPagesRead = totalPages,
+        year = currentYear,
+        comicsReadThisYear = comicsThisYear,
+        pagesReadThisYear = pagesThisYear,
+        recordedCompletionsToday = recordedCompletionsToday,
+        recordedCompletionsThisWeek = recordedCompletionsThisWeek,
         currentMonthIndex = activeMonthIdx,
         currentMonthPages = currentMonthPages,
         currentMonthComics = currentMonthComics,
@@ -536,6 +562,7 @@ private fun normalizePublisherCategory(comic: ComicEntry): String {
  * Exibe resumo imediato (ex.: "364 páginas lidas este mês • 4 obras"), permite expandir métricas rápidas
  * e, ao tocar para abrir estatísticas detalhadas, navega para o Painel Completo de Estatísticas.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DiaryExpandableLiquidGlassSummary(
     comics: List<ComicEntry>,
@@ -560,19 +587,12 @@ fun DiaryExpandableLiquidGlassSummary(
         )
     }
 
-    val summaryInteraction = remember { MutableInteractionSource() }
-    val summaryHaptics = rememberAppHaptics()
-
     Column(
         modifier = modifier
             .fillMaxWidth()
             .testTag("diary_monthly_summary_card")
-            .tactileCardPress(summaryInteraction, targetScale = 0.97f)
-            .liquidGlassPanelSurface(ContinuousRoundedRectangle(26.dp))
-            .clickable(interactionSource = summaryInteraction, indication = null) {
-                summaryHaptics.impactLight()
-                onOpenFullStatistics()
-            }
+            .contentMaterialSurface(RoundedCornerShape(26.dp))
+            .clickable { onOpenFullStatistics() }
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
@@ -587,7 +607,7 @@ fun DiaryExpandableLiquidGlassSummary(
                 modifier = Modifier.weight(1f)
             ) {
                 AppleActivityRingsGauge(
-                    outerProgress = (stats.readComicsCount.toFloat() / stats.yearlyGoal.toFloat()).coerceIn(0f, 1f),
+                    outerProgress = (stats.comicsReadThisYear.toFloat() / stats.yearlyGoal.toFloat()).coerceIn(0f, 1f),
                     innerProgress = (stats.dailyPagesPace.toFloat() / stats.dailyPagesGoal.toFloat()).coerceIn(0f, 1f),
                     thirdProgress = (stats.activeMonthsCount.toFloat() / 12f).coerceIn(0f, 1f),
                     centerLabel = "",
@@ -687,31 +707,36 @@ fun DiaryExpandableLiquidGlassSummary(
             ) {
                 HorizontalDivider(color = mat.dividerColor, thickness = 0.5.dp)
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    MiniGlassMetricPill(
-                        label = "META ANUAL",
-                        value = "${stats.readComicsCount}/${stats.yearlyGoal}",
-                        sub = "Obras em 2026",
-                        accent = fitnessPalette.moveRingColor,
-                        modifier = Modifier.weight(1f)
-                    )
-                    MiniGlassMetricPill(
-                        label = "RITMO DIÁRIO",
-                        value = "${stats.dailyPagesPace}/${stats.dailyPagesGoal}",
-                        sub = "Páginas/dia",
-                        accent = fitnessPalette.exerciseRingColor,
-                        modifier = Modifier.weight(1f)
-                    )
-                    MiniGlassMetricPill(
-                        label = "CONSTÂNCIA",
-                        value = "${stats.activeMonthsCount}/12",
-                        sub = "Meses ativos",
-                        accent = fitnessPalette.standRingColor,
-                        modifier = Modifier.weight(1f)
-                    )
+                BoxWithConstraints(Modifier.fillMaxWidth()) {
+                    val scale = LocalDensity.current.fontScale
+                    val columns = (maxWidth / (90.dp * scale)).toInt().coerceIn(1, 3)
+                    FlowRow(
+                        maxItemsInEachRow = columns,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        MiniGlassMetricPill(
+                            label = "META ANUAL",
+                            value = "${stats.comicsReadThisYear}/${stats.yearlyGoal}",
+                            sub = "Obras em ${stats.year}",
+                            accent = fitnessPalette.moveRingColor,
+                            modifier = Modifier.weight(1f)
+                        )
+                        MiniGlassMetricPill(
+                            label = "RITMO DIÁRIO",
+                            value = "${stats.dailyPagesPace}/${stats.dailyPagesGoal}",
+                            sub = "Páginas/dia",
+                            accent = fitnessPalette.exerciseRingColor,
+                            modifier = Modifier.weight(1f)
+                        )
+                        MiniGlassMetricPill(
+                            label = "CONSTÂNCIA",
+                            value = "${stats.activeMonthsCount}/12",
+                            sub = "Meses ativos",
+                            accent = fitnessPalette.standRingColor,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
                 }
 
                 Row(
@@ -767,25 +792,19 @@ private fun MiniGlassMetricPill(
             text = label,
             fontSize = 9.sp,
             fontWeight = FontWeight.Bold,
-            color = accent,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
+            color = accent
         )
         Text(
             text = value,
             fontSize = 13.5.sp,
             fontFamily = SpaceGroteskTabularFamily,
             fontWeight = FontWeight.Bold,
-            color = s.textPrimary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
+            color = s.textPrimary
         )
         Text(
             text = sub,
             fontSize = 9.5.sp,
-            color = s.textSecondary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
+            color = s.textSecondary
         )
     }
 }
@@ -848,6 +867,7 @@ private fun AppleRingPlusMinusButton(
  * - 5. Autores e Artistas Mais Lidos (Ranking com contraste garantido em todos os temas)
  */
 @Composable
+@OptIn(ExperimentalLayoutApi::class)
 fun ReadingStatisticsScreen(
     comics: List<ComicEntry>,
     profile: ReaderProfile,
@@ -859,7 +879,7 @@ fun ReadingStatisticsScreen(
     onShareGoalSummary: (String) -> Unit = {}
 ) {
     val motion by androidx.compose.runtime.rememberUpdatedState(com.example.ui.theme.LocalAppMotion.current)
-    BackHandler(onBack = onBack)
+    BackHandler(enabled = !com.example.ui.components.LocalPageBackManaged.current, onBack = onBack)
 
     val mat = LocalAppleMaterials.current
     val s = mat.scheme
@@ -880,7 +900,7 @@ fun ReadingStatisticsScreen(
         )
     }
 
-    var selectedMonthIndex by rememberSaveable(stats.currentMonthIndex) {
+    var selectedMonthIndex by rememberSaveable(stats.year) {
         mutableIntStateOf(stats.currentMonthIndex)
     }
     var showGoalAdjuster by rememberSaveable { mutableStateOf(false) }
@@ -893,29 +913,24 @@ fun ReadingStatisticsScreen(
     }
     val chartAnimProgress by animateFloatAsState(
         targetValue = if (animateCharts) 1f else 0f,
-        animationSpec = motion.tween(durationMillis = 680, easing = EaseOutCubic),
+        animationSpec = motion.tween(durationMillis = 260, easing = EaseOutCubic),
         label = "statsChartProgress"
     )
 
-    val backCollapseProgress = backButtonScrollProgress(
-        firstVisibleItemIndex = { listState.firstVisibleItemIndex },
-        firstVisibleItemScrollOffset = { listState.firstVisibleItemScrollOffset }
-    )
-
-    val haptics = rememberAppHaptics()
-    val statsBackdrop = rememberLayerBackdrop()
-
-    Box(modifier = Modifier.fillMaxSize()) {
+    val backCollapseFraction = rememberScrollEdgeFraction(listState, fadeDistanceDp = 40.dp)
+    val backCollapsed by remember(backCollapseFraction) { derivedStateOf { backCollapseFraction.value >= .5f } }
+    val navigationGlass = rememberNavigationGlass()
+    Box(Modifier.fillMaxSize()) {
     LazyColumn(
         state = listState,
         modifier = Modifier
             .fillMaxSize()
-            .layerBackdrop(statsBackdrop)
+            .then(navigationGlass.content)
             .testTag("reading_statistics_screen"),
         contentPadding = PaddingValues(
             start = 16.dp,
             end = 16.dp,
-            top = 12.dp,
+            top = 68.dp,
             bottom = 104.dp
         ),
         verticalArrangement = Arrangement.spacedBy(16.dp)
@@ -924,45 +939,74 @@ fun ReadingStatisticsScreen(
         item(key = "stats-top-bar", contentType = "stats_header") {
             Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 Row(
-                    modifier = Modifier.fillMaxWidth().height(48.dp),
+                    modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Spacer(Modifier.width(96.dp))
-
                     Text(
-                        text = "${stats.monthlyBuckets.getOrNull(selectedMonthIndex)?.fullName ?: stats.currentMonthName}, 2026",
+                        text = "${stats.monthlyBuckets.getOrNull(selectedMonthIndex)?.fullName ?: stats.currentMonthName}, ${stats.year}",
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = s.textSecondary,
-                        maxLines = 1
+                        modifier = Modifier.weight(1f).padding(end = 8.dp)
                     )
 
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        LiquidGlassCircleButton(
-                            icon = LucideIcons.ShareIos,
-                            contentDescription = "Compartilhar Resumo da Meta",
-                            onClick = { onShareGoalSummary("ANNUAL") },
-                            size = 44.dp,
-                            iconSize = 18.dp,
-                            tint = moveColor,
-                            tag = "stats_share_goal_card_button"
-                        )
+                        Box(
+                            modifier = Modifier
+                                .testTag("stats_share_goal_card_button")
+                                .size(48.dp)
+                                .liquidGlassNavSurface(CircleShape, elevation = 6.dp)
+                                .clickable { onShareGoalSummary("ANNUAL") },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = LucideIcons.ShareIos,
+                                contentDescription = "Compartilhar Resumo da Meta",
+                                tint = moveColor,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
 
-                        LiquidGlassPillButton(
-                            text = if (showGoalAdjuster) "Concluir" else "Metas",
-                            onClick = { showGoalAdjuster = !showGoalAdjuster },
-                            contentTint = moveColor,
-                            minHeight = 40.dp,
-                            horizontalPadding = 14.dp,
-                            verticalPadding = 8.dp,
-                            modifier = Modifier.testTag("stats_adjust_goals_button")
-                        )
+                        Row(
+                            modifier = Modifier
+                                .testTag("stats_adjust_goals_button")
+                                .heightIn(min = 48.dp)
+                                .liquidGlassNavSurface(RoundedCornerShape(999.dp), elevation = 6.dp)
+                                .clickable(role = Role.Button) { showGoalAdjuster = !showGoalAdjuster }
+                                .semantics { stateDescription = if (showGoalAdjuster) "Expandido" else "Recolhido" }
+                                .padding(horizontal = 13.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Text(
+                                text = if (showGoalAdjuster) "Concluir" else "Metas",
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = moveColor
+                            )
+                        }
                     }
                 }
+                Text(
+                    when (stats.recordedCompletionsToday) {
+                        0 -> "Nenhuma conclusão registrada hoje"
+                        1 -> "1 HQ concluída hoje"
+                        else -> "${stats.recordedCompletionsToday} HQs concluídas hoje"
+                    },
+                    color = s.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    when (stats.recordedCompletionsThisWeek) {
+                        0 -> "Nenhuma conclusão registrada nesta semana"
+                        1 -> "1 HQ concluída nesta semana"
+                        else -> "${stats.recordedCompletionsThisWeek} HQs concluídas nesta semana"
+                    },
+                    color = s.textSecondary, fontSize = 13.sp
+                )
 
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
@@ -982,13 +1026,14 @@ fun ReadingStatisticsScreen(
                 }
 
                 // Tira superior de 12 Mini Activity Rings (Jan..Dez) inspirada na barra superior do Apple Fitness
-                Row(
+                val monthBadgeSize = maxOf(20.dp, with(LocalDensity.current) { 12.sp.toDp() })
+                FlowRow(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .liquidGlassPanelSurface(ContinuousRoundedRectangle(22.dp))
+                        .selectableGroup()
+                        .contentMaterialSurface(RoundedCornerShape(22.dp))
                         .padding(horizontal = 10.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     val monthlyPagesGoal = (stats.dailyPagesGoal * 25).coerceAtLeast(30)
                     val monthlyComicsGoal = (stats.yearlyGoal / 12f).coerceAtLeast(1f)
@@ -998,26 +1043,20 @@ fun ReadingStatisticsScreen(
                         val mOuter = (bucket.comicsRead.toFloat() / monthlyComicsGoal).coerceIn(0f, 1f)
                         val mInner = (bucket.pagesRead.toFloat() / monthlyPagesGoal.toFloat()).coerceIn(0f, 1f)
                         val mThird = if (bucket.pagesRead > 0 || bucket.comicsRead > 0) 1f else 0f
-                        val monthInteraction = remember(index) { MutableInteractionSource() }
 
                         Column(
                             modifier = Modifier
-                                .weight(1f)
-                                .tactileCardPress(monthInteraction, targetScale = 0.94f)
+                                .size(width = maxOf(48.dp, monthBadgeSize + 8.dp), height = maxOf(48.dp, monthBadgeSize + 29.dp))
                                 .clip(RoundedCornerShape(12.dp))
-                                .clickable(interactionSource = monthInteraction, indication = null) {
-                                    if (selectedMonthIndex != index) {
-                                        haptics.selection()
-                                        selectedMonthIndex = index
-                                    }
-                                }
+                                .selectable(isSelected, role = Role.RadioButton, onClick = { selectedMonthIndex = index })
+                                .semantics { contentDescription = bucket.fullName }
                                 .padding(vertical = 2.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(20.dp)
+                                    .size(width = monthBadgeSize + 16.dp, height = monthBadgeSize)
                                     .clip(CircleShape)
                                     .background(
                                         if (isSelected) fitnessPalette.activeChipBg
@@ -1026,10 +1065,13 @@ fun ReadingStatisticsScreen(
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
-                                    text = bucket.singleLetter,
+                                    text = bucket.shortLabel,
                                     fontSize = 10.sp,
+                                    lineHeight = 12.sp,
+                                    maxLines = 1,
                                     fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.SemiBold,
-                                    color = if (isSelected) fitnessPalette.activeChipText else s.textSecondary
+                                    color = if (isSelected) fitnessPalette.activeChipText else s.textSecondary,
+                                    modifier = Modifier.clearAndSetSemantics {}
                                 )
                             }
 
@@ -1051,8 +1093,8 @@ fun ReadingStatisticsScreen(
                 // Editor Interativo de Metas no estilo Apple Fitness: (-) 24 (+) OBRAS/ANO e (-) 30 (+) PÁGINAS/DIA
                 AnimatedVisibility(
                     visible = showGoalAdjuster,
-                    enter = expandVertically(motion.ios26ModalSpring()) + fadeIn(motion.tween(200)),
-                    exit = shrinkVertically(motion.ios26ModalExitSpring()) + fadeOut(motion.tween(150))
+                    enter = expandVertically(motion.tween(260)) + fadeIn(motion.tween(220)),
+                    exit = shrinkVertically(motion.tween(220)) + fadeOut(motion.tween(180))
                 ) {
                     AppleFitnessGoalAdjusterCard(
                         yearlyGoal = stats.yearlyGoal,
@@ -1068,7 +1110,7 @@ fun ReadingStatisticsScreen(
 
         // 1. TOPO: CARD "CÍRCULOS DE ATIVIDADE" (3 ANÉIS APPLE FITNESS + MÉTRICAS EMPILHADAS + PROJEÇÃO DO ANO)
         item(key = "stats-expanded-activity-rings", contentType = "stats_rings_card") {
-            val outerRatio = (stats.readComicsCount.toFloat() / stats.yearlyGoal.toFloat()).coerceIn(0f, 1f)
+            val outerRatio = (stats.comicsReadThisYear.toFloat() / stats.yearlyGoal.toFloat()).coerceIn(0f, 1f)
             val innerRatio = (stats.dailyPagesPace.toFloat() / stats.dailyPagesGoal.toFloat()).coerceIn(0f, 1f)
             val thirdRatio = (stats.activeMonthsCount.toFloat() / 12f).coerceIn(0f, 1f)
             val outerPct = (outerRatio * 100f).roundToInt().coerceIn(0, 999)
@@ -1077,7 +1119,7 @@ fun ReadingStatisticsScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .liquidGlassPanelSurface(ContinuousRoundedRectangle(28.dp))
+                    .contentMaterialSurface(RoundedCornerShape(28.dp))
                     .padding(20.dp),
                 verticalArrangement = Arrangement.spacedBy(18.dp)
             ) {
@@ -1093,7 +1135,7 @@ fun ReadingStatisticsScreen(
                         verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
                         Text(
-                            text = "METAS & RITMO • 2026",
+                            text = "METAS E RITMO · ${stats.year}",
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Bold,
                             letterSpacing = 0.6.sp,
@@ -1102,11 +1144,10 @@ fun ReadingStatisticsScreen(
                         )
                         Text(
                             text = "Círculos de Atividade",
+                            modifier = Modifier.semantics { heading() },
                             fontSize = 18.5.sp,
                             fontWeight = FontWeight.Bold,
-                            color = s.textPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            color = s.textPrimary
                         )
                     }
 
@@ -1141,32 +1182,25 @@ fun ReadingStatisticsScreen(
                     }
                 }
 
-                // Layout principal inspirado no Apple Fitness: Anéis grandes à esquerda + Métricas coloridas empilhadas à direita
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(20.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    AppleActivityRingsGauge(
-                        outerProgress = outerRatio * chartAnimProgress,
-                        innerProgress = innerRatio * chartAnimProgress,
-                        thirdProgress = thirdRatio * chartAnimProgress,
-                        centerLabel = "",
-                        sizeDp = 138.dp,
-                        outerColor = moveColor,
-                        innerColor = exerciseColor,
-                        thirdColor = standColor,
-                        showCenterLabel = false
-                    )
-
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
+                BoxWithConstraints(Modifier.fillMaxWidth()) {
+                    val rings: @Composable () -> Unit = {
+                        AppleActivityRingsGauge(
+                            outerProgress = outerRatio * chartAnimProgress,
+                            innerProgress = innerRatio * chartAnimProgress,
+                            thirdProgress = thirdRatio * chartAnimProgress,
+                            centerLabel = "",
+                            sizeDp = 138.dp,
+                            outerColor = moveColor,
+                            innerColor = exerciseColor,
+                            thirdColor = standColor,
+                            showCenterLabel = false
+                        )
+                    }
+                    val metrics: @Composable () -> Unit = {
                         // Anel 1 (Externo): Meta Anual de Quadrinhos (Movimento →)
                         AppleFitnessRingMetricBlock(
                             label = "Meta Anual ($outerPct%)",
-                            currentValue = "${stats.readComicsCount}",
+                            currentValue = "${stats.comicsReadThisYear}",
                             goalValue = "${stats.yearlyGoal}",
                             unit = "OBRAS",
                             color = moveColor
@@ -1174,7 +1208,7 @@ fun ReadingStatisticsScreen(
 
                         // Anel 2 (Médio): Ritmo Diário de Páginas (Exercício ↠)
                         AppleFitnessRingMetricBlock(
-                            label = "Ritmo Diário ($innerPct%)",
+                            label = "Ritmo diário estimado ($innerPct%)",
                             currentValue = "${stats.dailyPagesPace}",
                             goalValue = "${stats.dailyPagesGoal}",
                             unit = "PÁGS/DIA",
@@ -1189,6 +1223,27 @@ fun ReadingStatisticsScreen(
                             unit = "MESES",
                             color = standColor
                         )
+                    }
+                    if (maxWidth < 255.dp * LocalDensity.current.fontScale) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(16.dp)
+                        ) {
+                            rings()
+                            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                metrics()
+                            }
+                        }
+                    } else {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(20.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            rings()
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                metrics()
+                            }
+                        }
                     }
                 }
 
@@ -1252,8 +1307,8 @@ fun ReadingStatisticsScreen(
             ) {
                 AppleFitnessSparklineCard(
                     title = "Páginas Lidas",
-                    subtitle = "Acumulado 2026",
-                    mainValue = "${stats.totalPagesRead}",
+                    subtitle = "Acumulado ${stats.year}",
+                    mainValue = "${stats.pagesReadThisYear}",
                     unit = "PÁGS",
                     accentColor = fitnessPalette.sparklinePurple,
                     monthlyValues = stats.monthlyBuckets.map { it.pagesRead },
@@ -1292,7 +1347,7 @@ fun ReadingStatisticsScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .liquidGlassPanelSurface(ContinuousRoundedRectangle(28.dp))
+                    .contentMaterialSurface(RoundedCornerShape(28.dp))
                     .padding(20.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
@@ -1372,7 +1427,7 @@ fun ReadingStatisticsScreen(
                                             color = activeChartColor
                                         )
                                     ) {
-                                        append("${stats.readComicsCount}/${stats.yearlyGoal}")
+                                        append("${stats.comicsReadThisYear}/${stats.yearlyGoal}")
                                     }
                                     withStyle(
                                         SpanStyle(
@@ -1540,19 +1595,18 @@ fun ReadingStatisticsScreen(
                         }
                     }
 
-                    // Rodapé "TOTAL" colorido estilo Apple Fitness ("TOTAL 1,296 CAL")
-                    Row(
+                    FlowRow(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(top = 4.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Text(
                             text = if (monthlyChartMode == "PAGES") {
-                                "TOTAL NO ANO: ${stats.totalPagesRead} PÁGINAS"
+                                "TOTAL NO ANO: ${stats.pagesReadThisYear} PÁGINAS"
                             } else {
-                                "TOTAL NO ANO: ${stats.readComicsCount} OBRAS CONCLUÍDAS"
+                                "TOTAL NO ANO: ${stats.comicsReadThisYear} OBRAS CONCLUÍDAS"
                             },
                             fontSize = 11.sp,
                             fontFamily = SpaceGroteskTabularFamily,
@@ -1578,7 +1632,7 @@ fun ReadingStatisticsScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .liquidGlassPanelSurface(ContinuousRoundedRectangle(28.dp))
+                    .contentMaterialSurface(RoundedCornerShape(28.dp))
                     .padding(20.dp),
                 verticalArrangement = Arrangement.spacedBy(18.dp)
             ) {
@@ -1778,7 +1832,7 @@ fun ReadingStatisticsScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .liquidGlassPanelSurface(ContinuousRoundedRectangle(28.dp))
+                    .contentMaterialSurface(RoundedCornerShape(28.dp))
                     .padding(20.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
@@ -1946,17 +2000,15 @@ fun ReadingStatisticsScreen(
             }
         }
     }
-    CompositionLocalProvider(LocalLiquidGlassBackdrop provides statsBackdrop) {
         SettingsBackButton(
-            onBack = onBack,
-            collapseProgress = backCollapseProgress,
+            onBack,
+            Modifier.align(Alignment.TopStart).padding(start = 16.dp, top = 12.dp),
+            collapsed = backCollapsed,
             label = "Resumo",
-            modifier = Modifier
-                .align(Alignment.TopStart)
-                .padding(start = 16.dp, top = 12.dp)
-                .testTag("stats_back_button")
+            backdrop = navigationGlass.backdrop,
+            testTag = "stats_back_button",
+            collapseFraction = { backCollapseFraction.value }
         )
-    }
     }
 }
 
@@ -1977,9 +2029,7 @@ private fun AppleFitnessRingMetricBlock(
             text = label,
             fontSize = 12.5.sp,
             fontWeight = FontWeight.SemiBold,
-            color = s.textPrimary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
+            color = s.textPrimary
         )
         Text(
             text = buildAnnotatedString {
@@ -2002,9 +2052,7 @@ private fun AppleFitnessRingMetricBlock(
                     append(" $unit")
                 }
             },
-            fontFamily = SpaceGroteskTabularFamily,
-            maxLines = 1,
-            softWrap = false
+            fontFamily = SpaceGroteskTabularFamily
         )
     }
 }
@@ -2029,17 +2077,10 @@ private fun AppleFitnessSparklineCard(
     val isDark = LocalIsDarkTheme.current
     val maxVal = (monthlyValues.maxOrNull() ?: 1).coerceAtLeast(1)
 
-    val cardInteraction = remember { MutableInteractionSource() }
-    val cardHaptics = rememberAppHaptics()
-
     Column(
         modifier = modifier
-            .tactileCardPress(cardInteraction, targetScale = 0.97f)
-            .liquidGlassPanelSurface(ContinuousRoundedRectangle(24.dp))
-            .clickable(interactionSource = cardInteraction, indication = null) {
-                cardHaptics.impactLight()
-                onClick()
-            }
+            .contentMaterialSurface(RoundedCornerShape(24.dp))
+            .clickable { onClick() }
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
@@ -2189,7 +2230,7 @@ private fun AppleFitnessGoalAdjusterCard(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .liquidGlassPanelSurface(ContinuousRoundedRectangle(26.dp))
+            .contentMaterialSurface(RoundedCornerShape(26.dp))
             .padding(18.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
@@ -2215,6 +2256,7 @@ private fun AppleFitnessGoalAdjusterCard(
             value = yearlyGoal,
             unitLabel = "OBRAS/ANO",
             color = moveColor,
+            minimum = 1,
             onDecrement = { onUpdateGoals((yearlyGoal - 1).coerceAtLeast(1), dailyPagesGoal) },
             onIncrement = { onUpdateGoals((yearlyGoal + 1).coerceAtMost(500), dailyPagesGoal) }
         )
@@ -2227,6 +2269,7 @@ private fun AppleFitnessGoalAdjusterCard(
             value = dailyPagesGoal,
             unitLabel = "PÁGINAS/DIA",
             color = exerciseColor,
+            minimum = 5,
             onDecrement = { onUpdateGoals(yearlyGoal, (dailyPagesGoal - 5).coerceAtLeast(5)) },
             onIncrement = { onUpdateGoals(yearlyGoal, (dailyPagesGoal + 5).coerceAtMost(500)) }
         )
@@ -2263,14 +2306,12 @@ private fun AppleFitnessStepperRow(
     value: Int,
     unitLabel: String,
     color: Color,
+    minimum: Int,
     onDecrement: () -> Unit,
     onIncrement: () -> Unit
 ) {
     val s = LocalAppleMaterials.current.scheme
-    val haptics = rememberAppHaptics()
     val iconTint = contrastingTextOn(color)
-    val decInteraction = remember { MutableInteractionSource() }
-    val incInteraction = remember { MutableInteractionSource() }
 
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -2293,56 +2334,51 @@ private fun AppleFitnessStepperRow(
             Box(
                 modifier = Modifier
                     .size(48.dp)
-                    .tactileCardPress(decInteraction, targetScale = 0.92f)
                     .clip(CircleShape)
                     .background(color)
-                    .clickable(interactionSource = decInteraction, indication = null) {
-                        haptics.selection()
-                        onDecrement()
-                    },
+                    .clickable(enabled = value > minimum, role = Role.Button, onClick = onDecrement),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = Icons.Default.Remove,
-                    contentDescription = "Diminuir",
-                    tint = iconTint,
+                    contentDescription = "Diminuir ${title.lowercase()}",
+                    tint = iconTint.copy(alpha = if (value > minimum) 1f else .45f),
                     modifier = Modifier.size(22.dp)
                 )
             }
 
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Column(modifier = Modifier.weight(1f).padding(horizontal = 8.dp).semantics(mergeDescendants = true) {},
+                horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(
                     text = "$value",
                     fontSize = 34.sp,
                     fontFamily = SpaceGroteskTabularFamily,
                     fontWeight = FontWeight.ExtraBold,
-                    color = s.textPrimary
+                    color = s.textPrimary,
+                    textAlign = TextAlign.Center
                 )
                 Text(
                     text = unitLabel,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold,
                     letterSpacing = 0.5.sp,
-                    color = color
+                    color = color,
+                    textAlign = TextAlign.Center
                 )
             }
 
             Box(
                 modifier = Modifier
                     .size(48.dp)
-                    .tactileCardPress(incInteraction, targetScale = 0.92f)
                     .clip(CircleShape)
                     .background(color)
-                    .clickable(interactionSource = incInteraction, indication = null) {
-                        haptics.selection()
-                        onIncrement()
-                    },
+                    .clickable(enabled = value < 500, role = Role.Button, onClick = onIncrement),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = Icons.Default.Add,
-                    contentDescription = "Aumentar",
-                    tint = iconTint,
+                    contentDescription = "Aumentar ${title.lowercase()}",
+                    tint = iconTint.copy(alpha = if (value < 500) 1f else .45f),
                     modifier = Modifier.size(22.dp)
                 )
             }

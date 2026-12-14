@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.sp
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.ui.unit.dp
 import java.io.File
 import android.content.Intent
@@ -21,11 +20,11 @@ import android.os.Build
 import android.widget.Toast
 import androidx.compose.foundation.clickable
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import com.example.BuildConfig
+import com.example.ui.components.LiquidProgressBar
 import com.example.ui.theme.LocalIOS27Theme
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -227,8 +226,7 @@ fun AppUpdatePrompt() {
                     }, color = theme.textSecondary)
                     if (downloading) {
                         Spacer(Modifier.height(12.dp))
-                        if (fraction != null) LinearProgressIndicator(progress = { fraction }, color = theme.accent)
-                        else LinearProgressIndicator(color = theme.accent)
+                        LiquidProgressBar(progress = fraction, color = theme.accent)
                     }
                 }
             },

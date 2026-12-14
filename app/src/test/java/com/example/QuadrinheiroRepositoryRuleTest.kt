@@ -200,6 +200,17 @@ class QuadrinheiroRepositoryRuleTest : FirestoreEmulatorTestBase() {
         } catch (e: FirebaseFirestoreException) {
             assertEquals(FirebaseFirestoreException.Code.PERMISSION_DENIED, e.code)
         }
+        // Exercise the emulator's own rules even when the client blocks the
+        // cross-account write before dispatch.
+        try {
+            withTimeout(5000L) {
+                db.collection("users").document(aliceUid).collection("comics")
+                    .document(comic.id).update("title", "Overwrite by Bob").await()
+            }
+            fail("The backend must also deny the cross-account update")
+        } catch (e: FirebaseFirestoreException) {
+            assertEquals(FirebaseFirestoreException.Code.PERMISSION_DENIED, e.code)
+        }
     }
 
     @Test

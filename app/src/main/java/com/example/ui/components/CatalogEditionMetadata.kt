@@ -2,7 +2,6 @@ package com.example.ui.components
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -80,33 +79,25 @@ internal fun CatalogEditionMetadata(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     if (overflowing || expanded) {
-                        TextButton(
+                        AppleTextAction(
+                            label = if (expanded) "Menos" else "Mais",
                             onClick = { expanded = !expanded },
-                            contentPadding = PaddingValues(horizontal = 0.dp),
-                            modifier = Modifier.heightIn(min = 44.dp)
-                        ) {
-                            Text(
-                                text = if (expanded) "Menos" else "Mais",
-                                color = s.accentColor,
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 13.sp
-                            )
-                        }
+                            color = s.accentColor,
+                            fontSize = 13.sp,
+                            contentPadding = PaddingValues(horizontal = 0.dp)
+                        )
                     } else {
                         Spacer(Modifier.width(1.dp))
                     }
                     if (translationFailed && onRetryTranslation != null) {
-                        TextButton(
+                        AppleTextAction(
+                            label = "Traduzir sinopse",
                             onClick = onRetryTranslation,
+                            color = s.accentColor,
+                            fontSize = 12.5.sp,
                             contentPadding = PaddingValues(horizontal = 8.dp),
-                            modifier = Modifier.heightIn(min = 44.dp).testTag("retry_synopsis_translation")
-                        ) {
-                            Text(
-                                text = "Traduzir sinopse",
-                                color = s.accentColor,
-                                fontSize = 12.5.sp
-                            )
-                        }
+                            modifier = Modifier.testTag("retry_synopsis_translation")
+                        )
                     }
                 }
             }

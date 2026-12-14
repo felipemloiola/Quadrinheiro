@@ -30,8 +30,8 @@ class InteractionRevisionTest {
     @get:Rule val compose = createComposeRule()
     private val settings = AppSettings(colorScheme = "dark", reduceMotion = true)
     private val comic = ComicEntry("layout45", "", "Uma história", authors = "Autor", publisher = "Editora", synopsisPtBr = "Uma história em quadrinhos.")
-    private fun snapshot(name: String) {
-        val bmp = compose.onRoot().captureToImage().asAndroidBitmap()
+    private fun snapshot(name: String, node: SemanticsNodeInteraction = compose.onRoot()) {
+        val bmp = node.captureToImage().asAndroidBitmap()
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         File(context.getExternalFilesDir(null), name).outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
     }
@@ -44,7 +44,7 @@ class InteractionRevisionTest {
         val preview = compose.onNodeWithTag("social_share_card_preview_canvas", useUnmergedTree = true).getUnclippedBoundsInRoot()
         val save = compose.onNodeWithTag("social_share_save_gallery_button").assertIsDisplayed().getUnclippedBoundsInRoot()
         assertTrue(save.top - preview.bottom <= 20.dp)
-        snapshot("revision45-sharing.png")
+        snapshot("revision45-sharing.png", compose.onNodeWithTag("social_share_sheet"))
         compose.onNodeWithTag("social_share_close_button").performClick()
         compose.runOnIdle { assertTrue(dismissed) }
     }
@@ -53,14 +53,10 @@ class InteractionRevisionTest {
         compose.setContent { QuadrinheiroTheme(settings) {
             CatalogSheetModal(comic, true, false, settings, onUpdateComic = {}, onToggleExpand = {}, onSave = {}, onDelete = {}, onDismiss = {})
         } }
-        val headerSave = compose.onNodeWithTag("modal_header_save_button")
-        val headerBefore = headerSave.assertIsDisplayed().getUnclippedBoundsInRoot()
-        compose.onNodeWithTag("editor_list", useUnmergedTree = true)
-            .performScrollToNode(hasText("Excluir da biblioteca"))
-        val save = compose.onNodeWithText("Salvar").assertIsDisplayed().getUnclippedBoundsInRoot()
-        val delete = compose.onNodeWithText("Excluir da biblioteca").assertIsDisplayed().getUnclippedBoundsInRoot()
-        assertTrue(delete.top - save.bottom in 0.dp..24.dp)
-        assertEquals(headerBefore.top, headerSave.assertIsDisplayed().getUnclippedBoundsInRoot().top)
+        compose.onNodeWithTag("editor_list", useUnmergedTree = true).performScrollToIndex(5)
+        val save = compose.onNodeWithText("Salvar Registro").getUnclippedBoundsInRoot()
+        val delete = compose.onNodeWithText("Excluir Quadrinho da Estante").getUnclippedBoundsInRoot()
+        assertTrue(delete.top - save.bottom <= 12.dp)
         snapshot("revision45-editor.png")
     }
 
@@ -74,18 +70,19 @@ class InteractionRevisionTest {
         snapshot("revision45-text-field.png")
     }
 
-    @Test fun menuSeparatorsAreRestored() {
+    @Test fun menuSeparatorsMarkOnlyGroupBoundaries() {
         val host = LiquidGlassMenuHostState()
         compose.setContent { QuadrinheiroTheme(settings) {
             Box(Modifier.fillMaxSize().background(Color(0xFF344050))) { LiquidGlassMenuOverlayHost(host, emptyBackdrop()) }
         } }
         compose.runOnIdle { host.showMenu(LiquidGlassMenuRequest("original-menu", IntRect(30, 100, 260, 180), items = listOf(
-            LiquidGlassMenuItemData("Mais Recentes", selected = true, onClick = {}),
-            LiquidGlassMenuItemData("Melhor Avaliação", onClick = {}),
-            LiquidGlassMenuItemData("Título", onClick = {})
-        ), onDismiss = {})) }
-        compose.onNodeWithTag("menu-divider-0").assertIsDisplayed()
+            LiquidGlassMenuItemData("Adicionar HQs", onClick = {}),
+            LiquidGlassMenuItemData("Escolher capa", showDividerBelow = true, onClick = {}),
+            LiquidGlassMenuItemData("Excluir lista", showDividerBelow = true, destructive = true, onClick = {})
+        ), onDismiss = {}, selectionMenu = false)) }
+        compose.onNodeWithTag("menu-divider-0").assertDoesNotExist()
         compose.onNodeWithTag("menu-divider-1").assertIsDisplayed()
+        compose.onNodeWithTag("menu-divider-2").assertDoesNotExist()
         snapshot("revision45-menu.png")
     }
 

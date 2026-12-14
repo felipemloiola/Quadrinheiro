@@ -1,3 +1,8 @@
+// Private curation: users/{uid}/lists/{uuid}, recommendationPreferences/state.
+// Envelope: ownerId(string, immutable), revision(int, increments once), deleted(bool;
+// list tombstones cannot be resurrected), updatedAt(server timestamp), payload(string,
+// <=262144 characters). Payload is private bounded JSON, decoded/validated by the app;
+// it is never trusted for authorization, cross-user paths, community or server actions.
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
@@ -60,6 +65,7 @@ service cloud.firestore {
     //   - moments: list (required, size <= 100)
     //   - seriesName: string (optional, 0..200 chars)
     //   - issueNumber: int (optional, 0..100000)
+    //   - editionLanguage: string (optional, 0..20 chars)
     //   - updatedAt: timestamp (required)
     // ===============================================================
 
@@ -102,7 +108,7 @@ service cloud.firestore {
 
     function isValidUserPreferences(prefs) {
       return prefs is map &&
-        prefs.size() <= 45 &&
+        prefs.size() <= 50 &&
         (!('profileFavoriteComicIds' in prefs) || validShowcaseList(prefs.profileFavoriteComicIds, 200)) &&
         (!('profileFavoriteCharacters' in prefs) || validShowcaseList(prefs.profileFavoriteCharacters, 100)) &&
         (!('profileShowcaseDetails' in prefs) || validShowcaseDetails(prefs.profileShowcaseDetails)) &&
@@ -119,6 +125,8 @@ service cloud.firestore {
         (!('defaultFormat' in prefs) || (prefs.defaultFormat is string && prefs.defaultFormat.size() <= 120)) &&
         (!('searchLanguage' in prefs) || (prefs.searchLanguage is string && prefs.searchLanguage.size() <= 20)) &&
         (!('searchProvider' in prefs) || (prefs.searchProvider is string && prefs.searchProvider.size() <= 30)) &&
+        (!('aiRecommendationsEnabled' in prefs) || (prefs.aiRecommendationsEnabled is bool)) &&
+        (!('cachedRecommendationsPayload' in prefs) || (prefs.cachedRecommendationsPayload is string && prefs.cachedRecommendationsPayload.size() <= 16384)) &&
         (!('quickReviewTags' in prefs) || isValidQuickReviewTags(prefs.quickReviewTags));
     }
 
@@ -208,7 +216,7 @@ service cloud.firestore {
         'status', 'rating', 'favorite', 'rereadCount', 'tags',
         'review', 'readDate', 'addedAt', 'isbn', 'coverUrl',
         'synopsis', 'synopsisPtBr', 'sourceLabel', 'moments',
-        'seriesName', 'issueNumber', 'updatedAtMillis', 'updatedAt'
+        'seriesName', 'issueNumber', 'editionLanguage', 'updatedAtMillis', 'updatedAt'
       ];
       return data.keys().hasAll(requiredKeys) &&
         data.keys().hasOnly(allowedKeys) &&
@@ -239,6 +247,7 @@ service cloud.firestore {
         isValidComicMomentsList(data.moments) &&
         (!('seriesName' in data) || (data.seriesName is string && data.seriesName.size() <= 200)) &&
         (!('issueNumber' in data) || (data.issueNumber is int && data.issueNumber >= 0 && data.issueNumber <= 100000)) &&
+        (!('editionLanguage' in data) || (data.editionLanguage is string && data.editionLanguage.size() <= 20)) &&
         (!('updatedAtMillis' in data) || (data.updatedAtMillis is int && data.updatedAtMillis >= 0)) &&
         data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
@@ -275,6 +284,58 @@ service cloud.firestore {
           isValidCloudComic(request.resource.data, userId);
         allow delete: if isOwner(userId);
       }
+      function validPrivateCuration(data) {
+        return data.keys().hasAll(['ownerId','revision','deleted','payload','updatedAt']) &&
+          data.keys().hasOnly(['ownerId','revision','deleted','payload','updatedAt']) &&
+          data.ownerId is string && data.ownerId == userId && data.ownerId.size() <= 128 &&
+          data.revision is int && data.revision > 0 && data.revision <= 2147483647 &&
+          data.deleted is bool && data.payload is string && data.payload.size() >= 2 && data.payload.size() <= 262144 &&
+          data.updatedAt is timestamp && data.updatedAt == request.time;
+      }
+      match /lists/{listId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) && listId.matches('^[a-fA-F0-9-]{36}$') &&
+          validPrivateCuration(request.resource.data) && request.resource.data.revision == 1 && !request.resource.data.deleted;
+        allow update: if isOwner(userId) && validPrivateCuration(request.resource.data) &&
+          request.resource.data.ownerId == resource.data.ownerId &&
+          request.resource.data.revision == resource.data.revision + 1 && !resource.data.deleted;
+        allow delete: if false;
+      }
+      match /recommendationPreferences/{stateId} {
+        allow read: if isOwner(userId) && stateId == 'state';
+        allow create: if isOwner(userId) && stateId == 'state' && validPrivateCuration(request.resource.data) &&
+          request.resource.data.revision == 1 && !request.resource.data.deleted;
+        allow update: if isOwner(userId) && stateId == 'state' && validPrivateCuration(request.resource.data) &&
+          request.resource.data.ownerId == resource.data.ownerId &&
+          request.resource.data.revision == resource.data.revision + 1 && !request.resource.data.deleted;
+        allow delete: if false;
+      }
+    }
+
+    // Public lists are explicit, bounded copies. Never grant access to private lists.
+    // publicLists/{ownerId}_{listId}: ownerId/listId immutable strings, revision int,
+    // published bool, payload bounded JSON, updatedAt server timestamp.
+    function validPublicList(data, publicId) {
+      let privateList = getAfter(/databases/$(database)/documents/users/$(request.auth.uid)/lists/$(data.listId));
+      return data.keys().hasAll(['ownerId','listId','revision','published','payload','updatedAt']) &&
+        data.keys().hasOnly(['ownerId','listId','revision','published','payload','updatedAt']) &&
+        data.ownerId is string && data.ownerId == request.auth.uid && data.ownerId.size() <= 128 &&
+        data.listId is string && data.listId.matches('^[a-fA-F0-9-]{36}$') &&
+        publicId == data.ownerId + '_' + data.listId &&
+        data.revision is int && data.revision > 0 && data.revision <= 2147483647 &&
+        data.published is bool && data.payload is string && data.payload.size() >= 2 && data.payload.size() <= 262144 &&
+        data.updatedAt == request.time &&
+        privateList.data.ownerId == request.auth.uid && privateList.data.revision == data.revision &&
+        (!data.published || !privateList.data.deleted);
+    }
+    match /publicLists/{publicId} {
+      allow get: if resource.data.published == true;
+      allow list: if request.query.limit != null && request.query.limit <= 20 && resource.data.published == true;
+      allow create: if isSignedIn() && validPublicList(request.resource.data, publicId);
+      allow update: if isSignedIn() && resource.data.ownerId == request.auth.uid &&
+        request.resource.data.ownerId == resource.data.ownerId && request.resource.data.listId == resource.data.listId &&
+        request.resource.data.revision > resource.data.revision && validPublicList(request.resource.data, publicId);
+      allow delete: if false;
     }
 
     // Community schema: explicit opt-in snapshots, never reads from users/{uid}/comics.

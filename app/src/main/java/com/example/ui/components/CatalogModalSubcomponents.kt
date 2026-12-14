@@ -20,10 +20,12 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -39,6 +41,11 @@ import androidx.compose.material.icons.filled.LocalOffer
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -76,8 +83,11 @@ import com.example.model.ComicEntry
 import com.example.model.ComicMoment
 import com.example.model.ReadingStatus
 import com.example.ui.theme.LocalAppleMaterials
+import com.example.ui.theme.LocalAppSettings
+import com.example.ui.theme.LocalIOS27Theme
 import com.example.ui.theme.PlusJakartaSansFamily
 import com.example.ui.theme.SpaceGroteskTabularFamily
+import com.example.ui.theme.readableForeground
 import com.kyant.shapes.RoundedRectangle
 import java.util.Calendar
 import java.util.Locale
@@ -87,6 +97,7 @@ private val CalendarMonthNames = listOf(
     "Julho", "Agosto", "Setembro", "Outubro", "Novembro", "Dezembro"
 )
 private val CalendarWeekDays = listOf("D", "S", "T", "Q", "Q", "S", "S")
+private val CalendarWeekDayNames = listOf("Domingo", "Segunda-feira", "Terça-feira", "Quarta-feira", "Quinta-feira", "Sexta-feira", "Sábado")
 
 /**
  * Interactive Apple iOS Mini Calendar Picker for selecting `readDate` (`YYYY-MM-DD`).
@@ -99,28 +110,25 @@ fun AppleMiniCalendarPicker(
 ) {
     val mat = LocalAppleMaterials.current
     val s = mat.scheme
+    val reduceTransparency = LocalAppSettings.current.reduceTransparency
+    val selectedDayInk = remember(s.accentColor) { readableForeground(Color.White, s.accentColor) }
 
-    val parsedParts = remember(selectedDateStr) {
+    val selectedMonth = remember(selectedDateStr) {
         val parts = selectedDateStr.trim().split("-")
         val now = Calendar.getInstance()
         val y = parts.getOrNull(0)?.toIntOrNull() ?: now.get(Calendar.YEAR)
         val m = (parts.getOrNull(1)?.toIntOrNull() ?: (now.get(Calendar.MONTH) + 1)).coerceIn(1, 12)
-        val d = (parts.getOrNull(2)?.toIntOrNull() ?: now.get(Calendar.DAY_OF_MONTH)).coerceIn(1, 31)
-        Triple(y, m, d)
+        y to m
     }
 
-    var viewYear by remember(parsedParts.first) { mutableIntStateOf(parsedParts.first) }
-    var viewMonth by remember(parsedParts.second) { mutableIntStateOf(parsedParts.second) } // 1..12
+    var viewYear by remember(selectedMonth.first) { mutableIntStateOf(selectedMonth.first) }
+    var viewMonth by remember(selectedMonth.second) { mutableIntStateOf(selectedMonth.second) }
 
     val monthNames = CalendarMonthNames
     val weekDays = CalendarWeekDays
 
     val cal = remember(viewYear, viewMonth) {
-        Calendar.getInstance().apply {
-            set(Calendar.YEAR, viewYear)
-            set(Calendar.MONTH, viewMonth - 1)
-            set(Calendar.DAY_OF_MONTH, 1)
-        }
+        Calendar.getInstance().apply { set(viewYear, viewMonth - 1, 1) }
     }
     val firstDayOfWeekOffset = (cal.get(Calendar.DAY_OF_WEEK) - Calendar.SUNDAY).coerceIn(0, 6)
     val daysInMonth = cal.getActualMaximum(Calendar.DAY_OF_MONTH)
@@ -131,7 +139,8 @@ fun AppleMiniCalendarPicker(
             .padding(horizontal = 12.dp, vertical = 10.dp)
             .clip(RoundedCornerShape(18.dp))
             .background(
-                if (s.isLight) Color.White.copy(alpha = 0.65f)
+                if (reduceTransparency) LocalIOS27Theme.current.bgSecondary
+                else if (s.isLight) Color.White.copy(alpha = 0.65f)
                 else Color.Black.copy(alpha = 0.28f)
             )
             .border(
@@ -142,10 +151,9 @@ fun AppleMiniCalendarPicker(
             .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Row(
+        Column(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+            verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             Text(
                 text = "${monthNames[(viewMonth - 1).coerceIn(0, 11)]} $viewYear",
@@ -155,14 +163,16 @@ fun AppleMiniCalendarPicker(
             )
 
             Row(
+                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Box(
                     modifier = Modifier
+                        .heightIn(min = 48.dp)
                         .clip(RoundedCornerShape(999.dp))
                         .background(s.accentColor.copy(alpha = 0.16f))
-                        .clickable {
+                        .clickable(role = Role.Button) {
                             val today = Calendar.getInstance()
                             val ty = today.get(Calendar.YEAR)
                             val tm = today.get(Calendar.MONTH) + 1
@@ -171,7 +181,8 @@ fun AppleMiniCalendarPicker(
                             viewMonth = tm
                             onSelectDate(String.format(Locale.US, "%04d-%02d-%02d", ty, tm, td))
                         }
-                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                        .padding(horizontal = 12.dp),
+                    contentAlignment = Alignment.Center
                 ) {
                     Text(
                         text = "Hoje",
@@ -183,10 +194,10 @@ fun AppleMiniCalendarPicker(
 
                 Box(
                     modifier = Modifier
-                        .size(28.dp)
+                        .size(48.dp)
                         .clip(CircleShape)
                         .background(if (s.isLight) Color.Black.copy(alpha = 0.06f) else Color.White.copy(alpha = 0.10f))
-                        .clickable {
+                        .clickable(role = Role.Button) {
                             if (viewMonth == 1) {
                                 viewMonth = 12
                                 viewYear -= 1
@@ -206,10 +217,10 @@ fun AppleMiniCalendarPicker(
 
                 Box(
                     modifier = Modifier
-                        .size(28.dp)
+                        .size(48.dp)
                         .clip(CircleShape)
                         .background(if (s.isLight) Color.Black.copy(alpha = 0.06f) else Color.White.copy(alpha = 0.10f))
-                        .clickable {
+                        .clickable(role = Role.Button) {
                             if (viewMonth == 12) {
                                 viewMonth = 1
                                 viewYear += 1
@@ -230,13 +241,14 @@ fun AppleMiniCalendarPicker(
         }
 
         Row(modifier = Modifier.fillMaxWidth()) {
-            weekDays.forEach { wd ->
+            weekDays.forEachIndexed { index, wd ->
                 Box(
                     modifier = Modifier.weight(1f),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
                         text = wd,
+                        modifier = Modifier.semantics { contentDescription = CalendarWeekDayNames[index] },
                         fontSize = 10.5.sp,
                         fontWeight = FontWeight.Bold,
                         color = s.textTertiary
@@ -256,31 +268,23 @@ fun AppleMiniCalendarPicker(
                     val slotIdx = r * 7 + c
                     val dayNum = slotIdx - firstDayOfWeekOffset + 1
                     if (dayNum in 1..daysInMonth) {
-                        val isSelected = parsedParts.first == viewYear &&
-                            parsedParts.second == viewMonth &&
-                            parsedParts.third == dayNum
+                        val formatted = String.format(Locale.US, "%04d-%02d-%02d", viewYear, viewMonth, dayNum)
+                        val isSelected = selectedDateStr.trim() == formatted
 
                         Box(
                             modifier = Modifier
                                 .weight(1f)
-                                .height(32.dp),
+                                .height(48.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .semantics { contentDescription = "$dayNum de ${monthNames[viewMonth - 1]} de $viewYear" }
+                                .selectable(selected = isSelected, role = Role.Button) { onSelectDate(formatted) },
                             contentAlignment = Alignment.Center
                         ) {
                             Box(
                                 modifier = Modifier
                                     .size(30.dp)
                                     .clip(CircleShape)
-                                    .background(if (isSelected) s.accentColor else Color.Transparent)
-                                    .clickable {
-                                        val formatted = String.format(
-                                            Locale.US,
-                                            "%04d-%02d-%02d",
-                                            viewYear,
-                                            viewMonth,
-                                            dayNum
-                                        )
-                                        onSelectDate(formatted)
-                                    },
+                                    .background(if (isSelected) s.accentColor else Color.Transparent),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
@@ -288,12 +292,12 @@ fun AppleMiniCalendarPicker(
                                     fontSize = 12.sp,
                                     fontFamily = SpaceGroteskTabularFamily,
                                     fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                    color = if (isSelected) Color.White else s.textPrimary
+                                    color = if (isSelected) selectedDayInk else s.textPrimary
                                 )
                             }
                         }
                     } else {
-                        Spacer(modifier = Modifier.weight(1f).height(32.dp))
+                        Spacer(modifier = Modifier.weight(1f).height(48.dp))
                     }
                 }
             }
@@ -861,7 +865,9 @@ internal fun CatalogReadingDateAndRereadsSection(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable { onToggleMiniCalendar() }
+                .heightIn(min = 48.dp)
+                .semantics { stateDescription = if (showMiniCalendar) "Expandido" else "Recolhido" }
+                .clickable(role = Role.Button) { onToggleMiniCalendar() }
                 .padding(horizontal = 14.dp, vertical = 12.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
@@ -911,10 +917,7 @@ internal fun CatalogReadingDateAndRereadsSection(
         ) {
             AppleMiniCalendarPicker(
                 selectedDateStr = readDate,
-                onSelectDate = { pickedDate ->
-                    onChangeReadDate(pickedDate)
-                    onToggleMiniCalendar()
-                }
+                onSelectDate = onChangeReadDate
             )
         }
 
@@ -1455,24 +1458,38 @@ internal fun CatalogMomentsSection(
                         Spacer(modifier = Modifier.width(8.dp))
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            LiquidGlassCircleButton(
-                                icon = LucideIcons.ShareIos,
-                                contentDescription = "Compartilhar Momento",
-                                onClick = { onShareMoment(moment) },
-                                size = 34.dp,
-                                iconSize = 15.dp,
-                                tint = s.accentColor
-                            )
-                            LiquidGlassCircleButton(
-                                icon = Icons.Default.Close,
-                                contentDescription = "Remover momento",
-                                onClick = { onRemoveMoment(moment.id) },
-                                size = 34.dp,
-                                iconSize = 15.dp,
-                                tint = s.textSecondary
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(26.dp)
+                                    .clip(CircleShape)
+                                    .background(s.accentColor.copy(alpha = 0.16f))
+                                    .clickable { onShareMoment(moment) },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = LucideIcons.ShareIos,
+                                    contentDescription = "Compartilhar Momento",
+                                    tint = s.accentColor,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(26.dp)
+                                    .clip(CircleShape)
+                                    .background(if (s.isLight) Color.Black.copy(alpha = 0.06f) else Color.White.copy(alpha = 0.08f))
+                                    .clickable { onRemoveMoment(moment.id) },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = "Remover momento",
+                                    tint = s.textSecondary.copy(alpha = 0.85f),
+                                    modifier = Modifier.size(13.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -1653,6 +1670,7 @@ internal fun CatalogReadingProgressSection(
         // SINGLE_PAGE_PROGRESS_CONTROL_V9: keep only the interactive page slider.
 
         AppleSlider(
+            controlModifier = Modifier.testTag("reading_page_slider").semantics { contentDescription = "Páginas lidas" },
             value = currentPage.toFloat(),
             valueProvider = { currentPageProvider().coerceIn(0, safeTotal).toFloat() },
             min = 0f,
@@ -1666,6 +1684,26 @@ internal fun CatalogReadingProgressSection(
                 }
             }
         )
+    }
+}
+
+@Composable
+internal fun CatalogReadingPagesUnavailable(loading: Boolean, onRetry: () -> Unit) {
+    val s = LocalAppleMaterials.current.scheme
+    Column(Modifier.fillMaxWidth().inputWellSurface(RoundedCornerShape(16.dp)).padding(14.dp)
+        .testTag("reading_pages_unavailable"), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("Progresso da leitura", color = s.textPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+        Text(if (loading) "Buscando o total de páginas na API…" else "A API não informou o total de páginas desta edição.",
+            color = s.textSecondary, fontSize = 12.sp)
+        if (!loading) {
+            Text("O controle de páginas aparecerá quando esse dado estiver disponível.", color = s.textSecondary, fontSize = 12.sp)
+            AppleTextAction(
+                label = "Buscar páginas novamente",
+                onClick = onRetry,
+                color = s.accentColor,
+                modifier = Modifier.testTag("retry_reading_pages")
+            )
+        }
     }
 }
 

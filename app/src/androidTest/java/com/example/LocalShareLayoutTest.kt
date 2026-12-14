@@ -40,7 +40,7 @@ class LocalShareLayoutTest {
         compose.onNodeWithTag("social_share_save_gallery_button").assertIsDisplayed()
         compose.onNodeWithTag("social_share_dispatch_button").assertIsDisplayed()
         val sheet=compose.onNodeWithTag("social_share_sheet").fetchSemanticsNode().boundsInRoot
-        val root=compose.onRoot().fetchSemanticsNode().boundsInRoot
+        val root=compose.onNode(isDialog()).fetchSemanticsNode().boundsInRoot
         assertTrue(sheet.height > root.height * .8f)
         compose.onNodeWithTag("social_share_grabber",useUnmergedTree=true).performTouchInput { swipeUp() }
         compose.onNodeWithTag("social_share_dispatch_button").assertIsDisplayed()

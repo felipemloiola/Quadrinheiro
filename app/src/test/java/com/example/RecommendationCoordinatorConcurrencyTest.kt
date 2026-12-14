@@ -89,7 +89,12 @@ class RecommendationCoordinatorConcurrencyTest {
         var queriesExecuted = 0
         // SearchEngine with counting flow
         val searchEngine = object : MultiApiSearchEngine() {
-            override fun searchOnlineProgressive(query: String, searchLanguage: String, provider: String, hdCovers: Boolean) = flow {
+            override fun searchCandidates(
+                query: String,
+                provider: String,
+                coverage: (MultiApiSearchEngine.SearchCoverage) -> Unit
+            ) = flow {
+                coverage(MultiApiSearchEngine.SearchCoverage.COMPLETE)
                 queriesExecuted++
                 emit(listOf(sampleComic("unexpected", query)))
             }
@@ -120,7 +125,12 @@ class RecommendationCoordinatorConcurrencyTest {
         )
 
         val searchEngine = object : MultiApiSearchEngine() {
-            override fun searchOnlineProgressive(query: String, searchLanguage: String, provider: String, hdCovers: Boolean) = flow {
+            override fun searchCandidates(
+                query: String,
+                provider: String,
+                coverage: (MultiApiSearchEngine.SearchCoverage) -> Unit
+            ) = flow {
+                coverage(MultiApiSearchEngine.SearchCoverage.COMPLETE)
                 // Emit immediate batch
                 emit(listOf(sampleComic("id_$query", "Result for $query")))
             }

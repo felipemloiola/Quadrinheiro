@@ -1,5 +1,6 @@
 package com.example.data
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -162,15 +163,23 @@ internal object FavoritePortraits {
         }.map { it.image }.filter(::publicImage).distinctBy(::key)
     }
 
+    private suspend fun searchCatalog(name: String): List<CharacterResult> = try {
+        ComicVineCatalog.characters(name)
+    } catch (cancel: CancellationException) {
+        throw cancel
+    } catch (_: Exception) {
+        emptyList()
+    }
+
     private suspend fun resolveCharacterId(display: String, original: String, rawSnapshot: String): String? {
         linkedId(rawSnapshot)?.let { return it }
         canonicalIds[normalized(display)]?.let { return it }
-        val primaryCandidates = runCatching { ComicVineCatalog.characters(original) }.getOrDefault(emptyList())
+        val primaryCandidates = searchCatalog(original)
         exactId(display, original, primaryCandidates)?.let { return it }
 
         val civil = display.substringAfter('(', "").substringBefore(')').trim()
         if (civil.length >= 3) {
-            val civilCandidates = runCatching { ComicVineCatalog.characters(civil) }.getOrDefault(emptyList())
+            val civilCandidates = searchCatalog(civil)
             exactId(display, civil, civilCandidates)?.let { return it }
             val exactCivil = civilCandidates.filter { c ->
                 cvId.matches(c.id) && (
@@ -257,10 +266,18 @@ internal object FavoritePortraits {
         val localDir = CharacterDirectory.searchLoaded(display)
         collected += matchVerifiedCharacterPortraits(display, original, localDir).map(::upgradePortraitQuality)
 
+        var sourceAnswered = false
+        suspend fun <T> load(source: suspend () -> T): T? = try {
+            source().also { sourceAnswered = true }
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (_: Exception) {
+            null
+        }
         withTimeoutOrNull(8500L) {
             val id = resolveCharacterId(display, original, rawSnapshot)
             if (id != null) {
-                val detail = runCatching { ComicVineCatalog.details("character", id) }.getOrNull()
+                val detail = load { ComicVineCatalog.details("character", id) }
                 if (detail != null) {
                     collected += resourceImages(detail, id).map(::upgradePortraitQuality)
                     val charNorm = normalized(original.substringBefore('('))
@@ -280,12 +297,12 @@ internal object FavoritePortraits {
             if (collected.distinctBy(::key).size < 6) {
                 val civil = display.substringAfter('(', "").substringBefore(')').trim()
                 val query = if (civil.length >= 3 && id == null) "$original $civil" else original
-                val supplementary = runCatching { ComicVineCatalog.superheroCharacters(query) }.getOrDefault(emptyList())
+                val supplementary = load { ComicVineCatalog.superheroCharacters(query) }.orEmpty()
                 collected += matchVerifiedCharacterPortraits(display, original, supplementary).map(::upgradePortraitQuality)
             }
 
             if (collected.distinctBy(::key).size < 6) {
-                val cvCandidates = runCatching { ComicVineCatalog.characters(original) }.getOrDefault(emptyList())
+                val cvCandidates = load { ComicVineCatalog.characters(original) }.orEmpty()
                 collected += matchVerifiedCharacterPortraits(display, original, cvCandidates).map(::upgradePortraitQuality)
             }
         }
@@ -295,7 +312,9 @@ internal object FavoritePortraits {
             .distinctBy(::key)
             .take(6)
 
-        if (finalChoices.isEmpty()) throw IOException("Imagens temporariamente indisponíveis")
+        if (!sourceAnswered && finalChoices.none { key(it) != key(snapImg) }) {
+            throw IOException("Imagens temporariamente indisponíveis")
+        }
         return finalChoices
     }
 }

@@ -23,9 +23,16 @@ class CatalogWindow(initial: List<ComicEntry> = emptyList()) {
         items = combined.drop(drop)
         return fresh.size
     }
+    var retryPending = false
+        private set
+
     fun accept(page: MultiApiSearchEngine.CatalogPage) {
-        autoLoad = append(page.items) > 0
-        nextPage++
-        hasMore = page.hasMore && seen.size < 30000
+        val appended = append(page.items)
+        retryPending = !page.primaryAnswered
+        autoLoad = !retryPending && appended > 0
+        if (!retryPending) {
+            nextPage++
+            hasMore = page.hasMore
+        }
     }
 }

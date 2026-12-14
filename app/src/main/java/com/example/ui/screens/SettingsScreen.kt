@@ -1,15 +1,19 @@
 package com.example.ui.screens
 
+import com.example.ui.components.LoadingSpinner
+
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.AccessibilityNew
 
 import android.content.Context
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import android.util.Base64
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
@@ -23,9 +27,11 @@ import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -67,14 +73,13 @@ import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.outlined.Storage
 import androidx.compose.material.icons.filled.Upload
 import androidx.compose.material.icons.filled.Wifi
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import coil.compose.AsyncImage
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -91,15 +96,19 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.model.ApiDiagnosticsReport
 import com.example.model.AppSettings
-import com.example.model.AppleAvatarPreset
 import com.example.model.AuthMode
 import com.example.model.AuthUiState
 import com.example.model.ComicEntry
@@ -107,7 +116,6 @@ import com.example.model.IOS27ThemeDef
 import com.example.model.ReaderProfile
 import com.example.model.ReadingStatus
 import com.example.model.UsernameAvailabilityStatus
-import com.example.model.UsernameValidator
 import com.example.ui.theme.AppTheme
 import com.example.ui.theme.accentThemesByDescendingHue
 import com.example.ui.theme.LocalIOS27Theme
@@ -173,14 +181,25 @@ fun SettingsTabScreen(
 
     var newTagInput by remember { mutableStateOf("") }
     var confirmClearAll by remember { mutableStateOf(false) }
-    val usernameVerification by viewModel.usernameVerification.collectAsStateWithLifecycle()
-    var nameInputDraft by remember(settingsSubPage) { mutableStateOf(profile.name) }
-    var bioInputDraft by remember(settingsSubPage) { mutableStateOf(profile.bio) }
-    var handleInputDraft by remember(settingsSubPage) { mutableStateOf(profile.handle) }
-    LaunchedEffect(profile.handle, usernameVerification.status) {
-        if (usernameVerification.status == UsernameAvailabilityStatus.IDLE) {
-            handleInputDraft = profile.handle
-        }
+    if (settingsSubPage == "profile") {
+        val verification by viewModel.usernameVerification.collectAsStateWithLifecycle()
+        val editorKey = viewModel.profileEditorKey()
+        ProfileEditorScreen(
+            editorOwnerKey = editorKey,
+            onSaveProfileChanges = { viewModel.commitProfileChanges(editorKey, it) },
+            profile = profile,
+            settings = appSettings,
+            onBack = viewModel::goBackSettings,
+            onSave = viewModel::commitProfileDraft,
+            onHandleChange = viewModel::onHandleInputChanged,
+            handleFeedback = verification.message,
+            handleCheckUnavailable = verification.status == UsernameAvailabilityStatus.UNAVAILABLE,
+            accountContent = {
+                Text("Conta e nuvem", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = s.textSecondary)
+                CloudSyncCard(viewModel)
+            }
+        )
+        return
     }
 
     val readComicsCount = remember(comics) { comics.count { it.status == ReadingStatus.READ } }
@@ -195,38 +214,39 @@ fun SettingsTabScreen(
     }
 
     // Back handler inside Settings sub-pages
-    BackHandler(enabled = settingsSubPage != null) {
+    BackHandler(enabled = settingsSubPage != null && !com.example.ui.components.LocalPageBackManaged.current) {
         viewModel.goBackSettings()
     }
 
     // Route key for current settings view (root or sub-page)
     val routeKey = viewModel.getCurrentRouteKey("settings", settingsSubPage)
 
-    var pendingCropBitmap by remember { mutableStateOf<Bitmap?>(null) }
-
-    // Gallery photo picker for Avatar
-    val avatarPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
-    ) { uri ->
-        if (uri != null) {
-            val bmp = com.example.ui.components.decodeAvatarBitmapFromUri(context, uri)
-            if (bmp != null) {
-                pendingCropBitmap = bmp
-            }
-        }
-    }
-
-    // Export / Import JSON Launchers & Android ZIP Launcher
+    val backupScope = rememberCoroutineScope()
+    val sessionStorage = remember(context) { com.example.data.SafeStorage(context.applicationContext) }
+    var backupBusy by remember { mutableStateOf(false) }
+    var requestRevision by remember { mutableStateOf<Long?>(null) }
     val exportJsonLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json")
     ) { uri ->
-        if (uri != null) {
-            try {
-                context.contentResolver.openOutputStream(uri)?.use { out ->
-                    out.write(viewModel.exportBackupJson().toByteArray(Charsets.UTF_8))
-                }
-                viewModel.showNotice("Backup JSON exportado")
-            } catch (_: Throwable) {
+        val expected = requestRevision
+        requestRevision = null
+        if (uri != null && expected == sessionStorage.currentAuthRevision()) {
+            backupBusy = true
+            backupScope.launch {
+                try {
+                    val snapshot = viewModel.exportBackupJson()
+                    withContext(Dispatchers.IO) {
+                        check(expected == sessionStorage.currentAuthRevision())
+                        checkNotNull(context.contentResolver.openOutputStream(uri, "wt")).bufferedWriter().use {
+                            it.write(snapshot)
+                        }
+                    }
+                    if (expected == sessionStorage.currentAuthRevision()) viewModel.showNotice("Backup JSON exportado")
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    viewModel.showNotice("Não foi possível salvar o backup. Verifique o destino e tente novamente.")
+                } finally { backupBusy = false }
             }
         }
     }
@@ -234,29 +254,41 @@ fun SettingsTabScreen(
     val importJsonLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
-        if (uri != null) {
-            try {
-                val text = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
-                if (!text.isNullOrBlank()) {
-                    viewModel.importBackupJson(text)
-                }
-            } catch (_: Throwable) {
-                viewModel.showNotice("Arquivo de backup inválido")
+        val expected = requestRevision
+        requestRevision = null
+        if (uri != null && expected == sessionStorage.currentAuthRevision()) {
+            backupBusy = true
+            backupScope.launch {
+                try {
+                    val text = withContext(Dispatchers.IO) {
+                        val input = checkNotNull(context.contentResolver.openInputStream(uri))
+                        input.bufferedReader().use { reader ->
+                            readBackupText(reader)
+                        }
+                    }
+                    if (expected == sessionStorage.currentAuthRevision()) viewModel.importBackupJson(text)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    if (expected == sessionStorage.currentAuthRevision()) viewModel.showNotice(
+                        if (e is BackupTooLarge) "O backup é grande demais para a memória disponível."
+                        else "Não foi possível restaurar o arquivo de backup."
+                    )
+                } finally { backupBusy = false }
             }
         }
     }
 
     val isSliderActive = com.kyant.backdrop.catalog.components.SliderTouchLock.isAnySliderActive
-    val backCollapseProgress = backButtonScrollProgress(
-        firstVisibleItemIndex = { listState.firstVisibleItemIndex },
-        firstVisibleItemScrollOffset = { listState.firstVisibleItemScrollOffset }
-    )
+    val backFraction = rememberScrollEdgeFraction(listState)
+    val backCollapsed by remember(backFraction) { derivedStateOf { backFraction.value >= .5f } }
+    val navigationGlass = rememberNavigationGlass()
 
     Box(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
             state = listState,
             userScrollEnabled = !isSliderActive,
-            modifier = Modifier.fillMaxSize().testTag("settings_list"),
+            modifier = Modifier.fillMaxSize().then(navigationGlass.content).testTag("settings_list"),
             contentPadding = PaddingValues(
                 start = 16.dp,
                 end = 16.dp,
@@ -270,12 +302,6 @@ fun SettingsTabScreen(
             // ROOT DE AJUSTES
             item {
                 Column(modifier = Modifier.padding(bottom = 14.dp)) {
-                    Text(
-                        text = "Configurações do sistema",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = themeColors.textSecondary
-                    )
                     Text(
                         text = "Ajustes",
                         fontSize = 32.sp,
@@ -307,48 +333,28 @@ fun SettingsTabScreen(
                         modifier = Modifier.weight(1f),
                         verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(
-                                text = if (isGuest) "Convidado" else profile.name.ifBlank { "Leitor" },
-                                fontSize = 15.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = themeColors.textPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false)
-                            )
-                            if (!isGuest) Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(themeColors.accent.copy(alpha = 0.09f))
-                                    .padding(horizontal = 6.dp, vertical = 2.dp)
-                            ) {
-                                Text(
-                                    text = profile.handle.ifBlank { "@leitor" },
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = themeColors.textSecondary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
+                        Text(
+                            text = if (isGuest) "Convidado" else profile.name.ifBlank { "Leitor" },
+                            fontSize = 18.sp, lineHeight = 23.sp, fontWeight = FontWeight.SemiBold,
+                            color = themeColors.textPrimary, maxLines = 2, overflow = TextOverflow.Ellipsis
+                        )
+                        if (!isGuest) Text(
+                            text = profile.handle.ifBlank { "@leitor" },
+                            fontSize = 15.sp, lineHeight = 20.sp, color = themeColors.textSecondary,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis
+                        )
                         if (!isGuest) Text(
                             text = profile.bio.ifBlank { "Meta: $readComicsCount/${profile.yearlyGoal} no ano" },
-                            fontSize = 12.sp,
+                            fontSize = 14.sp, lineHeight = 19.sp,
                             color = themeColors.textSecondary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
                             text = "Conta e sincronização",
-                            fontSize = 11.sp,
+                            fontSize = 14.sp, lineHeight = 19.sp,
                             fontWeight = FontWeight.Medium,
-                            color = themeColors.accent,maxLines=1,overflow=TextOverflow.Ellipsis
+                            color = themeColors.accent
                         )
                     }
                     Icon(
@@ -364,7 +370,7 @@ fun SettingsTabScreen(
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "Aparência",
+                        text = "Personalização",
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = s.textSecondary,
@@ -386,7 +392,7 @@ fun SettingsTabScreen(
                                 viewModel.openSettingsCategory("appearance")
                             }
                         )
-                        HorizontalDivider(color = themeColors.divider, thickness = 0.5.dp)
+                        HorizontalDivider(Modifier.padding(start = 58.dp), color = themeColors.divider, thickness = 0.5.dp)
                         SettingsMenuRow(
                             icon = { Icon(Icons.Outlined.AccessibilityNew, null, tint = themeColors.accent, modifier = Modifier.size(16.dp)) },
                             title = "Acessibilidade",
@@ -428,7 +434,7 @@ fun SettingsTabScreen(
                                 viewModel.openSettingsCategory("libraryConfig")
                             }
                         )
-                        HorizontalDivider(color = themeColors.divider, thickness = 0.5.dp)
+                        HorizontalDivider(Modifier.padding(start = 58.dp), color = themeColors.divider, thickness = 0.5.dp)
                         SettingsMenuRow(
                             icon = { Icon(LucideIcons.Calendar, null, tint = themeColors.accent, modifier = Modifier.size(16.dp)) },
                             title = "Diário",
@@ -440,7 +446,7 @@ fun SettingsTabScreen(
                                 viewModel.openSettingsCategory("diaryConfig")
                             }
                         )
-                        HorizontalDivider(color = themeColors.divider, thickness = 0.5.dp)
+                        HorizontalDivider(Modifier.padding(start = 58.dp), color = themeColors.divider, thickness = 0.5.dp)
                         SettingsMenuRow(
                             icon = { Icon(LucideIcons.Globe, null, tint = themeColors.accent, modifier = Modifier.size(16.dp)) },
                             title = "Busca",
@@ -474,7 +480,7 @@ fun SettingsTabScreen(
                         SettingsMenuRow(
                             icon = { Icon(Icons.Outlined.Storage, null, tint = themeColors.accent, modifier = Modifier.size(16.dp)) },
                             title = "Armazenamento",
-                            subtitle = "Nuvem e cache de imagens",
+                            subtitle = "Backups e cache",
                             trailingValue = "",
                             onClick = {
                                 viewModel.scrollMemory[routeKey] =
@@ -608,6 +614,7 @@ fun SettingsTabScreen(
                                             min = 0.0f,
                                             max = 2.0f,
                                             step = 0.1f,
+                                            commitOnRelease = true,
                                             accentColor = s.accentColor,
                                             onChange = { v ->
                                                 viewModel.updateSettings { it.copy(glassIntensity = v) }
@@ -648,6 +655,7 @@ fun SettingsTabScreen(
                                             min = 0.2f,
                                             max = 3.0f,
                                             step = 0.1f,
+                                            commitOnRelease = true,
                                             accentColor = s.accentColor,
                                             onChange = { v ->
                                                 viewModel.updateSettings { it.copy(glassBlurIntensity = v) }
@@ -688,6 +696,7 @@ fun SettingsTabScreen(
                                             min = 0.2f,
                                             max = 2.0f,
                                             step = 0.1f,
+                                            commitOnRelease = true,
                                             accentColor = s.accentColor,
                                             onChange = { v ->
                                                 viewModel.updateSettings { it.copy(glassOpacity = v) }
@@ -706,7 +715,7 @@ fun SettingsTabScreen(
                                     )
                                     HorizontalDivider(color = mat.dividerColor, thickness = 0.5.dp)
                                     SettingsToggleItem(
-                                        title = "Refração de Lente (Lens)",
+                                        title = "Refração da lente",
                                         subtitle = "Distorção física convexa sob o dedo e nas bordas",
                                         checked = appSettings.enableLensRefraction,
                                         onChange = { v -> viewModel.updateSettings { it.copy(enableLensRefraction = v) } }
@@ -993,7 +1002,7 @@ fun SettingsTabScreen(
                                     color = s.textPrimary
                                 )
                                 Text(
-                                    text = "O iOS ajusta automaticamente as bordas especulares, o desfoque de fundo e o peso da fonte conforme suas preferências visuais abaixo.",
+                                    text = "Ajuste o contraste dos controles e a transparência das superfícies.",
                                     fontSize = 12.sp,
                                     lineHeight = 18.sp,
                                     color = s.textSecondary
@@ -1029,7 +1038,7 @@ fun SettingsTabScreen(
                                     HorizontalDivider(color = mat.dividerColor, thickness = 0.5.dp)
                                     SettingsToggleItem(
                                         title = "Texto em negrito",
-                                        subtitle = "Aplica peso extra na tipografia SF Pro em todas as abas",
+                                        subtitle = "Aumenta o peso do texto no aplicativo",
                                         checked = appSettings.boldText,
                                         onChange = { v -> viewModel.updateSettings { it.copy(boldText = v) } }
                                     )
@@ -1081,6 +1090,7 @@ fun SettingsTabScreen(
                                         min = 85f,
                                         max = 115f,
                                         step = 5f,
+                                        commitOnRelease = true,
                                         ticks = listOf(85f, 95f, 100f, 105f, 115f),
                                         accentColor = s.accentColor,
                                         onChange = { v ->
@@ -1182,11 +1192,13 @@ fun SettingsTabScreen(
                                         title = "Exibir 'Lendo agora' junto ao menu",
                                         subtitle = "Mostra ou oculta a barra da HQ em leitura junto ao menu inferior",
                                         checked = appSettings.showBottomAccessory,
+                                        toggleOnRow = false,
                                         onChange = { v -> viewModel.updateSettings { it.copy(showBottomAccessory = v) } }
                                     )
                                     HorizontalDivider(color = mat.dividerColor, thickness = 0.5.dp)
                                     com.example.reading.ReadingNowBarPreference(
                                         enabled = appSettings.showReadingNowBar,
+                                        comic = com.example.model.activeReadingComic(comics, profile.activeReadingComicId),
                                         onChange = { enabled -> viewModel.updateSettings { it.copy(showReadingNowBar = enabled) } }
                                     )
                                     HorizontalDivider(color = mat.dividerColor, thickness = 0.5.dp)
@@ -1201,6 +1213,7 @@ fun SettingsTabScreen(
                                         title = "Minimizar barra de abas ao rolar",
                                         subtitle = "Recua a Tab Bar inferior durante a leitura da estante",
                                         checked = appSettings.minimizeTabBarOnScroll,
+                                        toggleOnRow = false,
                                         onChange = { v -> viewModel.updateSettings { it.copy(minimizeTabBarOnScroll = v) } }
                                     )
                                     HorizontalDivider(color = mat.dividerColor, thickness = 0.5.dp)
@@ -1479,19 +1492,11 @@ fun SettingsTabScreen(
                                                 color = s.textPrimary
                                             )
                                             Text(
-                                                text = "Define a região prioritária nos servidores",
+                                                text = "Português (Brasil)",
                                                 fontSize = 12.sp,
                                                 color = s.textSecondary
                                             )
                                         }
-                                        AppleMenuPicker(
-                                            value = appSettings.searchLanguage,
-                                            onChange = { v -> viewModel.updateSettings { it.copy(searchLanguage = v) } },
-                                            options = listOf(
-                                                SegmentOption("ALL", "Global (PT + EN)", Icons.Default.Public),
-                                                SegmentOption("PT", "Português (Brasil)", Icons.AutoMirrored.Filled.MenuBook)
-                                            )
-                                        )
                                     }
                                     HorizontalDivider(color = mat.dividerColor, thickness = 0.5.dp)
                                     Row(
@@ -1531,6 +1536,33 @@ fun SettingsTabScreen(
                                         subtitle = "Converte miniaturas para resolução de 600px automaticamente",
                                         checked = appSettings.hdCovers,
                                         onChange = { v -> viewModel.updateSettings { it.copy(hdCovers = v) } }
+                                    )
+                                }
+                            }
+
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(
+                                    text = "Sugestões Para você",
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = s.textSecondary,
+                                    modifier = Modifier.padding(horizontal = 4.dp)
+                                )
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .contentMaterialSurface(RoundedCornerShape(24.dp))
+                                ) {
+                                    SettingsToggleItem(
+                                        title = "Refinamento de sugestões com IA",
+                                        subtitle = "Ajusta ordem e motivos em Para você sem enviar dados pessoais",
+                                        checked = appSettings.aiRecommendationsEnabled,
+                                        onChange = { v -> viewModel.updateSettings { it.copy(aiRecommendationsEnabled = v) } }
+                                    )
+                                    HorizontalDivider(color = mat.dividerColor, thickness = 0.5.dp)
+                                    com.example.ui.components.RecommendationPreferencesAction(
+                                        controller = viewModel.curation,
+                                        asSettingsRow = true
                                     )
                                 }
                             }
@@ -1584,23 +1616,16 @@ fun SettingsTabScreen(
 
                                         Box(
                                             modifier = Modifier
-                                                .heightIn(min = 48.dp)
                                                 .clip(RoundedCornerShape(999.dp))
                                                 .background(s.accentBg)
-                                                .clickable(
-                                                    enabled = !isTestingApis,
-                                                    role = androidx.compose.ui.semantics.Role.Button,
-                                                    onClickLabel = "Verificar conexão com o catálogo"
-                                                ) {
+                                                .clickable(enabled = !isTestingApis) {
                                                     viewModel.runOnlineApiDiagnostics()
                                                 }
-                                                .padding(horizontal = 16.dp, vertical = 10.dp)
-                                                .testTag("settings_verify_connection_button"),
-                                            contentAlignment = Alignment.Center
+                                                .padding(horizontal = 14.dp, vertical = 7.dp)
                                         ) {
                                             Text(
                                                 text = if (isTestingApis) "Testando..." else "Verificar conexão",
-                                                fontSize = 12.5.sp,
+                                                fontSize = 12.sp,
                                                 fontWeight = FontWeight.SemiBold,
                                                 color = s.accentText
                                             )
@@ -1649,473 +1674,13 @@ fun SettingsTabScreen(
                     }
                 }
 
-                // SUB-TELA 7: MEU PERFIL
-                "profile" -> {
-                    item {
-                        Column(verticalArrangement = Arrangement.spacedBy(18.dp)) {
-                            Column {
-                                Text(
-                                    text = "Identidade do colecionador e metas",
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    color = s.textSecondary
-                                )
-                                Text(
-                                    text = "Meu Perfil",
-                                    fontSize = 28.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = s.textPrimary
-                                )
-                            }
-
-                            // Cartão de Foto de Perfil + Seletor de Avatares Apple
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .contentMaterialSurface(RoundedCornerShape(24.dp))
-                                    .padding(20.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(14.dp)
-                            ) {
-                                Box {
-                                    UserAvatar(profile = profile, sizeDp = 88)
-                                    Box(
-                                        modifier = Modifier
-                                            .align(Alignment.BottomEnd)
-                                            .size(32.dp)
-                                            .liquidGlassNavSurface(CircleShape, elevation = 6.dp)
-                                            .clickable {
-                                                avatarPickerLauncher.launch(
-                                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                                )
-                                            },
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.CameraAlt,
-                                            contentDescription = "Enviar foto do aparelho",
-                                            tint = s.textPrimary,
-                                            modifier = Modifier.size(15.dp)
-                                        )
-                                    }
-                                }
-
-                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                    Text(
-                                        text = if (isGuest) "Convidado" else profile.name.ifBlank { "Leitor" },
-                                        fontSize = 16.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = s.textPrimary
-                                    )
-                                    Text(
-                                        text = "${profile.handle.ifBlank { "@leitor" }} • ${profile.favoriteUniverse.ifBlank { "Colecionador" }}",
-                                        fontSize = 12.sp,
-                                        color = s.textSecondary
-                                    )
-                                }
-
-                                if (profile.avatarUrl.isNotBlank()) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        // PROFILE_SINGLE_PHOTO_ACTION_V11: use the camera beside the avatar.
-
-                                        Row(
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .height(40.dp)
-                                                .clip(RoundedCornerShape(999.dp))
-                                                .background(
-                                                    Color(0xFFF43F5E).copy(
-                                                        alpha = if (s.isLight) 0.10f else 0.14f
-                                                    )
-                                                )
-                                                .border(
-                                                    width = 0.8.dp,
-                                                    color = Color(0xFFF43F5E).copy(alpha = 0.28f),
-                                                    shape = RoundedCornerShape(999.dp)
-                                                )
-                                                .clickable {
-                                                    viewModel.updateProfile { it.copy(avatarUrl = "") }
-                                                    viewModel.showNotice("Foto removida")
-                                                }
-                                                .padding(horizontal = 14.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.Center
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Default.DeleteOutline,
-                                                contentDescription = null,
-                                                tint = Color(0xFFF87171),
-                                                modifier = Modifier.size(15.dp)
-                                            )
-                                            Spacer(modifier = Modifier.width(6.dp))
-                                            Text(
-                                                text = "Remover foto",
-                                                fontSize = 12.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = Color(0xFFF87171),
-                                                maxLines = 1,
-                                                softWrap = false,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-                                    }
-                                } else {
-                                    // PROFILE_SINGLE_PHOTO_ACTION_V11: use the camera beside the avatar.
-                                }
-
-                                if (profile.avatarUrl.isBlank()) {
-                                    HorizontalDivider(color = mat.dividerColor, thickness = 0.5.dp)
-
-                                    Text(
-                                        text = "Acabamento do emblema quando sem foto",
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = s.textSecondary
-                                    )
-
-                                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                        AppleAvatarPreset.entries.forEach { preset ->
-                                            val active = profile.avatarPreset == preset.id
-                                            val startC = if (preset == AppleAvatarPreset.THEME) themeColors.accent else preset.startColor
-                                            val endC = if (preset == AppleAvatarPreset.THEME) themeColors.accentSecondary else preset.endColor
-                                            val avgLum = (
-                                                (0.2126f * startC.red + 0.7152f * startC.green + 0.0722f * startC.blue) +
-                                                    (0.2126f * endC.red + 0.7152f * endC.green + 0.0722f * endC.blue)
-                                                ) * 0.5f
-                                            val checkTint = if (avgLum > 0.55f) Color(0xFF0A0A0E) else Color.White
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(32.dp)
-                                                    .clip(CircleShape)
-                                                    .background(
-                                                        Brush.linearGradient(listOf(startC, endC))
-                                                    )
-                                                    .border(
-                                                        width = if (active) 2.dp else 0.8.dp,
-                                                        color = if (active) s.textPrimary else s.textSecondary.copy(alpha = 0.25f),
-                                                        shape = CircleShape
-                                                    )
-                                                    .clickable {
-                                                        viewModel.updateProfile { it.copy(avatarPreset = preset.id) }
-                                                    },
-                                                contentAlignment = Alignment.Center
-                                            ) {
-                                                if (active) {
-                                                    Icon(
-                                                        imageVector = Icons.Default.Check,
-                                                        contentDescription = null,
-                                                        tint = checkTint,
-                                                        modifier = Modifier.size(14.dp)
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
-                            // Informações do leitor
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text(
-                                    text = "Informações do leitor",
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = s.textSecondary,
-                                    modifier = Modifier.padding(horizontal = 4.dp)
-                                )
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .contentMaterialSurface(RoundedCornerShape(24.dp))
-                                        .padding(16.dp),
-                                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                                ) {
-                                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                        Text("Nome de exibição", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = s.textSecondary)
-                                        AppleTextField(
-                                            value = nameInputDraft,
-                                            onChange = { v ->
-                                                nameInputDraft = v
-                                                viewModel.updateProfile { it.copy(name = v) }
-                                            },
-                                            placeholder = "Seu nome",
-                                            leadingIcon = Icons.Default.Person
-                                        )
-                                    }
-                                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                        val showVerificationFeedback =
-                                            usernameVerification.status != UsernameAvailabilityStatus.IDLE
-                                        val positiveColor = Color(0xFF34C759)
-                                        val negativeColor = Color(0xFFFF3B30)
-                                        val statusColor = when {
-                                            usernameVerification.isPositive -> positiveColor
-                                            usernameVerification.isNegative -> negativeColor
-                                            else -> themeColors.accent
-                                        }
-                                        val statusBadgeLabel = when (usernameVerification.status) {
-                                            UsernameAvailabilityStatus.AVAILABLE_OWNED,
-                                            UsernameAvailabilityStatus.AVAILABLE_NEW -> "Disponível"
-                                            UsernameAvailabilityStatus.TAKEN -> "Em uso"
-                                            UsernameAvailabilityStatus.INVALID -> "Inválido"
-                                            UsernameAvailabilityStatus.CHECKING -> "Verificando"
-                                            UsernameAvailabilityStatus.IDLE -> ""
-                                        }
-
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Text(
-                                                text = "Identificador (@usuario)",
-                                                fontSize = 12.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = s.textSecondary
-                                            )
-                                            if (showVerificationFeedback) {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .testTag("username_verification_badge")
-                                                        .clip(RoundedCornerShape(999.dp))
-                                                        .background(statusColor.copy(alpha = 0.16f))
-                                                        .border(
-                                                            width = 0.8.dp,
-                                                            color = statusColor.copy(alpha = 0.42f),
-                                                            shape = RoundedCornerShape(999.dp)
-                                                        )
-                                                        .padding(horizontal = 8.dp, vertical = 3.dp),
-                                                    contentAlignment = Alignment.Center
-                                                ) {
-                                                    Row(
-                                                        verticalAlignment = Alignment.CenterVertically,
-                                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                                    ) {
-                                                        when {
-                                                            usernameVerification.isChecking -> {
-                                                                CircularProgressIndicator(
-                                                                    modifier = Modifier.size(10.dp),
-                                                                    strokeWidth = 1.5.dp,
-                                                                    color = statusColor
-                                                                )
-                                                            }
-                                                            usernameVerification.isPositive -> {
-                                                                Icon(
-                                                                    imageVector = Icons.Default.Check,
-                                                                    contentDescription = "Positivo: nome de usuário disponível",
-                                                                    tint = statusColor,
-                                                                    modifier = Modifier.size(11.dp)
-                                                                )
-                                                            }
-                                                            usernameVerification.isNegative -> {
-                                                                Icon(
-                                                                    imageVector = Icons.Default.Close,
-                                                                    contentDescription = "Negativo: nome de usuário indisponível",
-                                                                    tint = statusColor,
-                                                                    modifier = Modifier.size(11.dp)
-                                                                )
-                                                            }
-                                                        }
-                                                        Text(
-                                                            text = statusBadgeLabel,
-                                                            fontSize = 10.5.sp,
-                                                            fontWeight = FontWeight.Bold,
-                                                            color = statusColor
-                                                        )
-                                                    }
-                                                }
-                                            }
-                                        }
-
-                                        AppleTextField(
-                                            value = handleInputDraft,
-                                            onChange = { v ->
-                                                val cleaned = v.lowercase().replace(Regex("[^a-z0-9_.-@]"), "")
-                                                val formatted = if (cleaned.startsWith("@")) {
-                                                    "@" + cleaned.removePrefix("@").replace("@", "").take(30)
-                                                } else {
-                                                    "@" + cleaned.replace("@", "").take(30)
-                                                }
-                                                handleInputDraft = formatted
-                                                viewModel.onHandleInputChanged(formatted)
-                                            },
-                                            placeholder = "@seu_usuario"
-                                        )
-
-                                        if (showVerificationFeedback && usernameVerification.message.isNotBlank()) {
-                                            Row(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .testTag("username_verification_message")
-                                                    .padding(horizontal = 2.dp, vertical = 2.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                            ) {
-                                                when {
-                                                    usernameVerification.isPositive -> {
-                                                        Icon(
-                                                            imageVector = Icons.Default.Check,
-                                                            contentDescription = null,
-                                                            tint = positiveColor,
-                                                            modifier = Modifier.size(13.dp)
-                                                        )
-                                                    }
-                                                    usernameVerification.isNegative -> {
-                                                        Icon(
-                                                            imageVector = Icons.Default.Close,
-                                                            contentDescription = null,
-                                                            tint = negativeColor,
-                                                            modifier = Modifier.size(13.dp)
-                                                        )
-                                                    }
-                                                }
-                                                Text(
-                                                    text = usernameVerification.message,
-                                                    fontSize = 11.5.sp,
-                                                    fontWeight = FontWeight.Medium,
-                                                    color = statusColor
-                                                )
-                                            }
-                                        }
-                                    }
-                                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                        Text("Biografia / Frase do leitor", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = s.textSecondary)
-                                        AppleTextField(
-                                            value = bioInputDraft,
-                                            onChange = { v ->
-                                                bioInputDraft = v
-                                                viewModel.updateProfile { it.copy(bio = v) }
-                                            },
-                                            placeholder = "Ex: Fã de Vertigo, mangás seinen e edições definitivas"
-                                        )
-                                    }
-
-                                    HorizontalDivider(color = mat.dividerColor, thickness = 0.5.dp)
-
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text("Editora ou universo favorito", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = s.textPrimary)
-                                            Text("Destacado no cabeçalho do seu perfil", fontSize = 12.sp, color = s.textSecondary)
-                                        }
-                                        AppleMenuPicker(
-                                            value = profile.favoriteUniverse,
-                                            onChange = { v -> viewModel.updateProfile { it.copy(favoriteUniverse = v) } },
-                                            options = listOf(
-                                                SegmentOption("DC / Vertigo", "DC / Vertigo"),
-                                                SegmentOption("Marvel Comics", "Marvel Comics"),
-                                                SegmentOption("Mangá & Seinen", "Mangá & Seinen"),
-                                                SegmentOption("Image & Indie", "Image & Indie"),
-                                                SegmentOption("Quadrinhos Nacionais", "HQs Nacionais"),
-                                                SegmentOption("Franco-Belga / Europeu", "Europeu")
-                                            )
-                                        )
-                                    }
-                                }
-                            }
-
-                            // Metas de Leitura
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text(
-                                    text = "Metas de leitura",
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = s.textSecondary,
-                                    modifier = Modifier.padding(horizontal = 4.dp)
-                                )
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .contentMaterialSurface(RoundedCornerShape(24.dp))
-                                        .padding(16.dp),
-                                    verticalArrangement = Arrangement.spacedBy(14.dp)
-                                ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text("Meta anual (${profile.yearlyGoal} HQs)", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = s.textPrimary)
-                                            Text("$readComicsCount concluídos em 2026", fontSize = 12.sp, color = s.textSecondary)
-                                        }
-                                        AppleStepper(
-                                            value = profile.yearlyGoal,
-                                            min = 1,
-                                            max = 365,
-                                            step = 1,
-                                            onChange = { v -> viewModel.updateProfile { it.copy(yearlyGoal = v) } }
-                                        )
-                                    }
-
-                                    HorizontalDivider(color = mat.dividerColor, thickness = 0.5.dp)
-
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text("Meta diária (${profile.dailyPagesGoal} págs)", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = s.textPrimary)
-                                            Text("Pressione e segure o Stepper para ajuste rápido", fontSize = 12.sp, color = s.textSecondary)
-                                        }
-                                        AppleStepper(
-                                            value = profile.dailyPagesGoal,
-                                            min = 5,
-                                            max = 300,
-                                            step = 5,
-                                            onChange = { v -> viewModel.updateProfile { it.copy(dailyPagesGoal = v) } }
-                                        )
-                                    }
-
-                                    HorizontalDivider(color = mat.dividerColor, thickness = 0.5.dp)
-
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                                            Text("Exibir progresso da meta em Lendo Agora", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = s.textPrimary)
-                                            Text("Mostra o cartão de acompanhamento anual na tela inicial", fontSize = 12.sp, color = s.textSecondary)
-                                        }
-                                        AppleToggle(
-                                            checked = profile.showGoalOnHome,
-                                            onChange = { v -> viewModel.updateProfile { it.copy(showGoalOnHome = v) } }
-                                        )
-                                    }
-                                }
-                            }
-
-                            // Sincronização na Nuvem (Google & Firebase)
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text(
-                                    text = "Conta e nuvem",
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = s.textSecondary,
-                                    modifier = Modifier.padding(horizontal = 4.dp)
-                                )
-                                CloudSyncCard(viewModel = viewModel)
-                            }
-                        }
-                    }
-                }
-
                 // SUB-TELA 8: BACKUP E ARMAZENAMENTO
                 "backupConfig" -> {
-                    item { StorageSettingsCard() }
                     item {
                         Column(verticalArrangement = Arrangement.spacedBy(18.dp)) {
                             Column {
                                 Text(
-                                    text = "Seus dados",
+                                    text = "Dados e dispositivo",
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Medium,
                                     color = s.textSecondary
@@ -2128,6 +1693,7 @@ fun SettingsTabScreen(
                                 )
                             }
 
+                            StorageSettingsCard()
                             CloudSyncCard(viewModel = viewModel)
 
                             Column(
@@ -2138,20 +1704,125 @@ fun SettingsTabScreen(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .heightIn(min = 48.dp)
-                                        .clickable(
-                                            role = androidx.compose.ui.semantics.Role.Button,
-                                            onClickLabel = "Restaurar aparência padrão"
-                                        ) { viewModel.resetAppearanceDefaults() }
-                                        .padding(16.dp)
-                                        .testTag("settings_reset_appearance_button"),
+                                        .clickable(enabled = !backupBusy && requestRevision == null, role = Role.Button) {
+                                            requestRevision = sessionStorage.currentAuthRevision()
+                                            exportJsonLauncher.launch("quadrinheiro-backup.json")
+                                        }
+                                        .padding(16.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                    ) {
+                                        Icon(Icons.Default.Download, null, tint = s.textSecondary, modifier = Modifier.size(18.dp))
+                                        Column {
+                                            Text("Exportar backup (.JSON)", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = s.textPrimary)
+                                            Text("${comics.size} obras e $totalPagesRead páginas registradas", fontSize = 12.sp, color = s.textSecondary)
+                                        }
+                                    }
+                                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = s.textTertiary, modifier = Modifier.size(18.dp))
+                                }
+
+                                HorizontalDivider(color = mat.dividerColor, thickness = 0.5.dp)
+
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable(enabled = !backupBusy && requestRevision == null, role = Role.Button) {
+                                            requestRevision = sessionStorage.currentAuthRevision()
+                                            importJsonLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                                        }
+                                        .padding(16.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                    ) {
+                                        Icon(Icons.Default.Upload, null, tint = s.textSecondary, modifier = Modifier.size(18.dp))
+                                        Column {
+                                            Text("Restaurar backup (.JSON)", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = s.textPrimary)
+                                            Text("Importar arquivo salvo anteriormente", fontSize = 12.sp, color = s.textSecondary)
+                                        }
+                                    }
+                                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = s.textTertiary, modifier = Modifier.size(18.dp))
+                                }
+
+                                HorizontalDivider(color = mat.dividerColor, thickness = 0.5.dp)
+
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { viewModel.resetAppearanceDefaults() }
+                                        .padding(16.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
                                     Icon(Icons.Default.Replay, null, tint = s.textSecondary, modifier = Modifier.size(18.dp))
                                     Column {
                                         Text("Restaurar aparência padrão", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = s.textPrimary)
-                                        Text("Redefine o Liquid Glass para 26% sem afetar suas configurações", fontSize = 12.sp, color = s.textSecondary)
+                                        Text("Redefine o Liquid Glass para 26% sem apagar seus quadrinhos", fontSize = 12.sp, color = s.textSecondary)
+                                    }
+                                }
+
+                                HorizontalDivider(color = mat.dividerColor, thickness = 0.5.dp)
+
+                                if (!confirmClearAll) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable { confirmClearAll = true }
+                                            .padding(16.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                    ) {
+                                        Icon(Icons.Default.DeleteOutline, null, tint = Color(0xFFF43F5E), modifier = Modifier.size(18.dp))
+                                        Column {
+                                            Text("Limpar todo o acervo", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFFF43F5E))
+                                            Text("Remove todas as HQs salvas neste aparelho", fontSize = 12.sp, color = Color(0xFFF43F5E).copy(alpha = 0.75f))
+                                        }
+                                    }
+                                } else {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .background(Color(0xFFF43F5E).copy(alpha = 0.10f))
+                                            .padding(16.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = "Confirmar exclusão de ${comics.size} obras?",
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = Color(0xFFFB7185),
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .inputWellSurface(RoundedCornerShape(999.dp))
+                                                    .clickable { confirmClearAll = false }
+                                                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                                            ) {
+                                                Text("Cancelar", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = s.textPrimary)
+                                            }
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(999.dp))
+                                                    .background(Color(0xFFF43F5E))
+                                                    .clickable {
+                                                        viewModel.clearAllComics()
+                                                        confirmClearAll = false
+                                                    }
+                                                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                                            ) {
+                                                Text("Apagar tudo", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -2164,32 +1835,26 @@ fun SettingsTabScreen(
 
         if (settingsSubPage == null) {
             SettingsBackButton(onBack = { viewModel.switchMainTab("profile") }, label = "Perfil",
-                collapseProgress = backCollapseProgress,
+                collapsed = backCollapsed,
+                backdrop = navigationGlass.backdrop,
+                collapseFraction = { backFraction.value },
                 modifier = Modifier.align(Alignment.TopStart).padding(start = 16.dp, top = 12.dp))
         }
         if (settingsSubPage != null) {
             SettingsBackButton(onBack = viewModel::goBackSettings,
-                collapseProgress = backCollapseProgress,
+                collapsed = backCollapsed,
+                backdrop = navigationGlass.backdrop,
+                collapseFraction = { backFraction.value },
                 label = if (settingsParentPage == "appearance") "Aparência" else "Ajustes",
                 modifier = Modifier.align(Alignment.TopStart).padding(start = 16.dp, top = 12.dp))
         }
 
-        pendingCropBitmap?.let { bmpToCrop ->
-            com.example.ui.components.ProfilePhotoCropModal(
-                bitmap = bmpToCrop,
-                onDismiss = { pendingCropBitmap = null },
-                onConfirmCrop = { croppedB64 ->
-                    pendingCropBitmap = null
-                    viewModel.updateProfile { it.copy(avatarUrl = croppedB64) }
-                    viewModel.showNotice("Foto de perfil salva na sua conta")
-                }
-            )
-        }
+
     }
 }
 
 @Composable
-private fun SettingsMenuRow(
+internal fun SettingsMenuRow(
     squircleColors: List<Color> = emptyList(),
     icon: @Composable () -> Unit,
     title: String,
@@ -2201,59 +1866,61 @@ private fun SettingsMenuRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable { onClick() }
-            .padding(horizontal = 16.dp, vertical = 14.dp),
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
+            .heightIn(min = if (subtitle.isNullOrBlank()) 52.dp else 68.dp)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         SettingsSquircleIcon(colors = squircleColors, content = icon)
 
-        Row(
-            modifier = Modifier.weight(1f),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                Text(
-                    text = title,
-                    fontSize = 16.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    fontWeight = FontWeight.Medium,
-                    color = themeColors.textPrimary
+        BoxWithConstraints(Modifier.weight(1f)) {
+            val textStyle = LocalTextStyle.current
+            val titleStyle = textStyle.merge(TextStyle(fontSize = 17.sp, lineHeight = 22.sp, fontWeight = FontWeight.Normal))
+            val secondaryStyle = textStyle.merge(TextStyle(fontSize = 15.sp, lineHeight = 20.sp, fontWeight = FontWeight.Normal))
+            val measurer = rememberTextMeasurer(cacheSize = 3)
+            val gap = with(LocalDensity.current) { 8.dp.roundToPx() }
+            val stackValue = remember(title, subtitle, trailingValue, measurer, titleStyle, secondaryStyle,
+                constraints.maxWidth, gap) {
+                val labelWidth = maxOf(
+                    measurer.measure(title, titleStyle, softWrap = false).size.width,
+                    subtitle?.let { measurer.measure(it, secondaryStyle, softWrap = false).size.width } ?: 0
                 )
-                if (!subtitle.isNullOrBlank()) {
-                    Text(
-                        text = subtitle,
-                        fontSize = 13.sp,
-                        color = themeColors.textSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                trailingValue.isNotBlank() &&
+                    labelWidth + gap + measurer.measure(trailingValue, secondaryStyle, softWrap = false).size.width > constraints.maxWidth
+            }
+            val labels: @Composable () -> Unit = {
+                Text(title, style = titleStyle, color = themeColors.textPrimary)
+                if (!subtitle.isNullOrBlank()) Text(subtitle, style = secondaryStyle, color = themeColors.textSecondary)
+            }
+            if (stackValue) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    labels()
+                    Text(trailingValue, style = secondaryStyle, color = themeColors.textSecondary)
+                }
+            } else {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) { labels() }
+                    if (trailingValue.isNotBlank()) Text(trailingValue, style = secondaryStyle, color = themeColors.textSecondary)
                 }
             }
-            Text(
-                text = trailingValue,
-                fontSize = 13.sp,
-                color = themeColors.textSecondary,
-                maxLines = 1
-            )
         }
 
         Icon(
             imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
             contentDescription = null,
             tint = themeColors.textTertiary,
-            modifier = Modifier.size(16.dp)
+            modifier = Modifier.size(18.dp)
         )
     }
 }
 
 @Composable
-private fun SettingsToggleItem(
+internal fun SettingsToggleItem(
     title: String,
     subtitle: String,
     checked: Boolean,
+    toggleOnRow: Boolean = true,
     onChange: (Boolean) -> Unit
 ) {
     val mat = LocalAppleMaterials.current
@@ -2261,7 +1928,9 @@ private fun SettingsToggleItem(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(16.dp),
+            .then(if (toggleOnRow) Modifier.toggleable(checked, role = Role.Switch, onValueChange = onChange) else Modifier)
+            .heightIn(min = 68.dp)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -2273,18 +1942,23 @@ private fun SettingsToggleItem(
         ) {
             Text(
                 text = title,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.SemiBold,
+                fontSize = 17.sp,
+                lineHeight = 22.sp,
+                fontWeight = FontWeight.Normal,
                 color = s.textPrimary
             )
             Text(
                 text = subtitle,
-                fontSize = 12.sp,
-                lineHeight = 16.sp,
+                fontSize = 15.sp,
+                lineHeight = 20.sp,
                 color = s.textSecondary
             )
         }
-        AppleToggle(checked = checked, onChange = onChange)
+        AppleToggle(
+            checked = checked,
+            onChange = onChange,
+            modifier = if (toggleOnRow) Modifier.clearAndSetSemantics {} else Modifier
+        )
     }
 }
 
@@ -2552,11 +2226,11 @@ private fun CloudSyncCard(viewModel: QuadrinheiroViewModel) {
                     verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     Text(
-                        text = displayName,
+                        text = if (isAuthenticated) displayName else "Convidado",
                         fontSize = 15.5.sp,
                         fontWeight = FontWeight.Bold,
                         color = s.textPrimary,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
@@ -2564,18 +2238,18 @@ private fun CloudSyncCard(viewModel: QuadrinheiroViewModel) {
                             isAuthenticated && !emailText.isNullOrBlank() -> emailText
                             isAuthenticated && provider == "google" -> "Sincronizado via Google & Firestore"
                             isAuthenticated -> "Conta Quadrinheiro ativa"
-                            else -> "Acervo salvo localmente neste aparelho"
+                            else -> "Salvo neste aparelho"
                         },
                         fontSize = 12.sp,
                         color = s.textSecondary,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
             }
 
             if (isSyncing || isAuthLoading) {
-                CircularProgressIndicator(
+                LoadingSpinner(
                     modifier = Modifier.size(20.dp),
                     strokeWidth = 2.dp,
                     color = themeColors.accent
@@ -2612,27 +2286,6 @@ private fun CloudSyncCard(viewModel: QuadrinheiroViewModel) {
                         )
                     }
                 }
-            } else {
-                // Badge Modo Convidado
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(Color(0xFFF59E0B).copy(alpha = 0.16f))
-                        .border(
-                            width = 0.8.dp,
-                            color = Color(0xFFF59E0B).copy(alpha = 0.38f),
-                            shape = RoundedCornerShape(999.dp)
-                        )
-                        .padding(horizontal = 9.dp, vertical = 4.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = "Modo Convidado (Apenas Local)",
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = Color(0xFFFBBF24)
-                    )
-                }
             }
         }
 
@@ -2640,7 +2293,7 @@ private fun CloudSyncCard(viewModel: QuadrinheiroViewModel) {
 
         if (!isAuthenticated) {
             Text(
-                text = "Seus quadrinhos, notas do diário cronológico e sequências estão salvos localmente. Ao vincular uma conta Google ou E-mail, todo o seu acervo atual será mesclado automaticamente sem perder nenhum item.",
+                text = "Suas HQs, notas e sequências estão neste aparelho. Ao vincular uma conta, o app combina os dados locais com os da conta. Faça um backup antes de vincular.",
                 fontSize = 12.sp,
                 lineHeight = 16.5.sp,
                 color = s.textSecondary
@@ -2687,17 +2340,12 @@ private fun CloudSyncCard(viewModel: QuadrinheiroViewModel) {
                     Box(
                         modifier = Modifier
                             .weight(1f)
-                            .heightIn(min = 48.dp)
+                            .height(44.dp)
                             .inputWellSurface(RoundedCornerShape(14.dp))
-                            .clickable(
-                                enabled = !isAuthLoading,
-                                role = androidx.compose.ui.semantics.Role.Button,
-                                onClickLabel = "Criar conta ou entrar com e-mail"
-                            ) {
+                            .clickable(enabled = !isAuthLoading) {
                                 viewModel.openAuthModalForLinking(AuthMode.REGISTER)
                             }
-                            .padding(horizontal = 10.dp, vertical = 10.dp)
-                            .testTag("settings_create_account_button"),
+                            .padding(horizontal = 10.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Row(
@@ -2724,17 +2372,12 @@ private fun CloudSyncCard(viewModel: QuadrinheiroViewModel) {
                     Box(
                         modifier = Modifier
                             .weight(1f)
-                            .heightIn(min = 48.dp)
+                            .height(44.dp)
                             .inputWellSurface(RoundedCornerShape(14.dp))
-                            .clickable(
-                                enabled = !isAuthLoading,
-                                role = androidx.compose.ui.semantics.Role.Button,
-                                onClickLabel = "Sair do modo convidado"
-                            ) {
+                            .clickable(enabled = !isAuthLoading) {
                                 viewModel.logout(context)
                             }
-                            .padding(horizontal = 10.dp, vertical = 10.dp)
-                            .testTag("settings_guest_logout_button"),
+                            .padding(horizontal = 10.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Row(
@@ -2743,7 +2386,7 @@ private fun CloudSyncCard(viewModel: QuadrinheiroViewModel) {
                         ) {
                             Icon(
                                 imageVector = LucideIcons.LogOut,
-                                contentDescription = null,
+                                contentDescription = "Sair",
                                 tint = Color(0xFFF43F5E),
                                 modifier = Modifier.size(15.dp)
                             )
@@ -2763,17 +2406,12 @@ private fun CloudSyncCard(viewModel: QuadrinheiroViewModel) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 48.dp)
+                        .height(44.dp)
                         .liquidGlassNavSurface(shape = RoundedCornerShape(14.dp), elevation = 3.dp)
-                        .clickable(
-                            enabled = !isSyncing && !isAuthLoading,
-                            role = androidx.compose.ui.semantics.Role.Button,
-                            onClickLabel = "Vincular Google para backup na nuvem"
-                        ) {
+                        .clickable(enabled = !isSyncing && !isAuthLoading) {
                             viewModel.loginWithGoogle(context)
                         }
-                        .padding(horizontal = 12.dp, vertical = 10.dp)
-                        .testTag("settings_link_google_button"),
+                        .padding(horizontal = 12.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Row(
@@ -2804,15 +2442,10 @@ private fun CloudSyncCard(viewModel: QuadrinheiroViewModel) {
                 Box(
                     modifier = Modifier
                         .weight(1f)
-                        .heightIn(min = 48.dp)
+                        .height(44.dp)
                         .inputWellSurface(RoundedCornerShape(14.dp))
-                        .clickable(
-                            enabled = !isSyncing,
-                            role = androidx.compose.ui.semantics.Role.Button,
-                            onClickLabel = "Sincronizar biblioteca com a nuvem"
-                        ) { viewModel.syncNowWithCloud() }
-                        .padding(horizontal = 8.dp, vertical = 10.dp)
-                        .testTag("settings_sync_now_button"),
+                        .clickable(enabled = !isSyncing) { viewModel.syncNowWithCloud() }
+                        .padding(horizontal = 8.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Row(
@@ -2837,14 +2470,10 @@ private fun CloudSyncCard(viewModel: QuadrinheiroViewModel) {
                 Box(
                     modifier = Modifier
                         .weight(1f)
-                        .heightIn(min = 48.dp)
+                        .height(44.dp)
                         .inputWellSurface(RoundedCornerShape(14.dp))
-                        .clickable(
-                            role = androidx.compose.ui.semantics.Role.Button,
-                            onClickLabel = "Sair da conta"
-                        ) { viewModel.logout(context) }
-                        .padding(horizontal = 8.dp, vertical = 10.dp)
-                        .testTag("settings_logout_button"),
+                        .clickable { viewModel.logout(context) }
+                        .padding(horizontal = 8.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Row(

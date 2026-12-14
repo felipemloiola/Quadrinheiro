@@ -68,6 +68,18 @@ class SyncMergeTest {
     }
 
     @Test
+    fun newerServerTimestampForOlderMutationDoesNotEraseDirtyCorrection() {
+        val correction = comic(updatedAt = 2_000L, isDirty = true).copy(pageCount = 90, currentPage = 26)
+        val oldEcho = comic(updatedAt = 3_000L).copy(pageCount = 90, currentPage = 28, cloudMutationRevision = 1_000L)
+
+        val (merged, pending) = QuadrinheiroCloudRepository.mergeLocalAndRemoteComics(listOf(correction), listOf(oldEcho))
+
+        assertEquals(26, merged.single().currentPage)
+        assertTrue(merged.single().isDirty)
+        assertEquals(2_000L, pending.single().updatedAt)
+    }
+
+    @Test
     fun comicThatExistsOnlyLocallyIsKeptAndScheduledForUpload() {
         val local = comic(id = "so-local", updatedAt = 1_500L)
         val remote = comic(id = "outra-hq", updatedAt = 2_000L)

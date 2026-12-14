@@ -7,6 +7,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -25,6 +26,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -42,7 +44,12 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -51,7 +58,6 @@ import com.example.data.SeriesSequenceEngine
 import com.example.model.AppSettings
 import com.example.model.ComicEntry
 import com.example.model.ReadingStatus
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import com.example.ui.components.AppleCapsuleButton
 import com.example.ui.components.AppleStepper
 import com.example.ui.components.BookCover
@@ -59,15 +65,33 @@ import com.example.ui.components.LucideIcons
 import com.example.ui.components.StarRating
 import com.example.ui.components.contentMaterialSurface
 import com.example.ui.components.inputWellSurface
-import com.example.ui.components.liquidGlassPanelSurface
-import com.example.ui.components.tactileCardPress
-import com.kyant.shapes.ContinuousRoundedRectangle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import com.example.ui.theme.LocalAppleMaterials
 import com.example.ui.theme.SpaceGroteskTabularFamily
 import java.util.Locale
+import java.text.SimpleDateFormat
 import kotlin.math.roundToInt
+
+internal fun diaryEntriesByMonth(comics: List<ComicEntry>): List<Map.Entry<String, List<Pair<ComicEntry, String>>>> {
+    val locale = Locale.forLanguageTag("pt-BR")
+    val parser = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { isLenient = false }
+    val monthTitle = SimpleDateFormat("MMMM 'de' yyyy", locale)
+    return comics.asSequence()
+        .filter { it.status != ReadingStatus.WANT_TO_READ }
+        .map { comic ->
+            val raw = comic.readDate.ifBlank { comic.addedAt }.take(10)
+            val date = runCatching { parser.parse(raw) }.getOrNull()?.takeIf { parser.format(it) == raw }
+            comic to date
+        }
+        .sortedWith(compareByDescending<Pair<ComicEntry, java.util.Date?>> { it.second }.thenBy { it.first.id })
+        .groupBy(
+            keySelector = { (_, date) ->
+                date?.let(monthTitle::format)?.replaceFirstChar { it.titlecase(locale) } ?: "Sem data"
+            },
+            valueTransform = { (comic, date) -> comic to (date?.let { parser.format(it).takeLast(2) } ?: "—") }
+        ).entries.toList()
+}
 
 /**
  * Linha de quadrinho na visualização em lista da Biblioteca (ShelfLibraryTab).
@@ -98,6 +122,7 @@ fun ShelfListComicRow(
                 .width(56.dp)
                 .aspectRatio(2f / 3f)
                 .clip(RoundedCornerShape(8.dp))
+                .clearAndSetSemantics {}
         )
         Column(
             modifier = Modifier.weight(1f),
@@ -185,13 +210,12 @@ fun DeferredLinearProgressBar(
 }
 
 /**
- * Card de leitura em andamento ("Em leitura") na aba Lendo Agora, isolado com `progressProvider: () -> Float`.
+ * Card de leitura em andamento com atualização rápida de progresso.
  */
 @Composable
 fun HomeReadingNowComicCard(
     item: ComicEntry,
     appSettings: AppSettings,
-    progressProvider: () -> Float,
     onSelectComic: (ComicEntry) -> Unit,
     onQuickUpdateReadingPage: (ComicEntry, Int) -> Unit
 ) {
@@ -203,13 +227,11 @@ fun HomeReadingNowComicCard(
             .coerceIn(0, 100)
     }
 
-    val cardInteraction = remember { MutableInteractionSource() }
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .tactileCardPress(cardInteraction, targetScale = 0.97f)
-            .liquidGlassPanelSurface(ContinuousRoundedRectangle(26.dp))
-            .clickable(interactionSource = cardInteraction, indication = null) { onSelectComic(item) }
+            .contentMaterialSurface(RoundedCornerShape(26.dp))
+            .clickable(onClickLabel = "Abrir edição", role = Role.Button) { onSelectComic(item) }
             .padding(16.dp),
         horizontalArrangement = Arrangement.spacedBy(16.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -226,7 +248,7 @@ fun HomeReadingNowComicCard(
                 .aspectRatio(2f / 3f)
                 .shadow(6.dp, RoundedCornerShape(10.dp))
                 .clip(RoundedCornerShape(10.dp))
-                .clickable { onSelectComic(item) }
+                .clearAndSetSemantics {}
         )
 
         Column(
@@ -234,12 +256,12 @@ fun HomeReadingNowComicCard(
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { onSelectComic(item) }
+                modifier = Modifier.fillMaxWidth()
             ) {
                 com.example.ui.components.HomeSkeletonText(
-                    text = "${item.publisher.uppercase()} • $pct% CONCLUÍDO",
+                    text = if (item.pageCount > 0) {
+                        listOf(item.publisher.uppercase(), "$pct% CONCLUÍDO").filter(String::isNotBlank).joinToString(" • ")
+                    } else item.publisher.uppercase(),
                     fontSize = 11.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = s.textSecondary
@@ -263,7 +285,9 @@ fun HomeReadingNowComicCard(
 
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 DeferredLinearProgressBar(
-                    progressProvider = progressProvider,
+                    progressProvider = {
+                        (item.currentPage.toFloat() / item.pageCount.coerceAtLeast(1)).coerceIn(0f, 1f)
+                    },
                     trackColor = if (s.isLight) Color.Black.copy(alpha = 0.10f) else Color.White.copy(alpha = 0.12f),
                     fillColor = s.accentColor,
                     modifier = Modifier
@@ -271,29 +295,38 @@ fun HomeReadingNowComicCard(
                         .height(6.dp)
                 )
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    com.example.ui.components.HomeSkeletonText(
-                        text = "Pág. ${item.currentPage} de ${item.pageCount}",
-                        fontSize = 12.sp,
-                        fontFamily = SpaceGroteskTabularFamily,
-                        fontWeight = FontWeight.Medium,
-                        color = s.textSecondary
-                    )
-
-                    AppleStepper(
-                        modifier = Modifier.homeSkeleton(0.16f),
-                        value = item.currentPage,
-                        min = 0,
-                        max = item.pageCount.coerceAtLeast(1),
-                        step = 5,
-                        onChange = { nextPage ->
-                            onQuickUpdateReadingPage(item, nextPage)
+                BoxWithConstraints(Modifier.fillMaxWidth()) {
+                    val knownTotal = item.pageCount > 0
+                    val pageLabel = if (knownTotal) "Pág. ${item.currentPage} de ${item.pageCount}" else "Total de páginas indisponível"
+                    val labelStyle = LocalTextStyle.current.merge(TextStyle(
+                        fontSize = 12.sp, fontFamily = SpaceGroteskTabularFamily, fontWeight = FontWeight.Medium
+                    ))
+                    val measurer = rememberTextMeasurer(cacheSize = 1)
+                    val available = with(LocalDensity.current) { (maxWidth - 103.dp).roundToPx() }
+                    // The stepper is two 48 dp targets, a 1 dp divider and 6 dp of separation.
+                    val stackStepper = knownTotal && remember(pageLabel, labelStyle, measurer, available) {
+                        measurer.measure(pageLabel, labelStyle, softWrap = false).size.width > available
+                    }
+                    val label: @Composable (Modifier) -> Unit = { modifier ->
+                        com.example.ui.components.HomeSkeletonText(pageLabel, modifier, color = s.textSecondary, style = labelStyle)
+                    }
+                    val stepper: @Composable () -> Unit = {
+                        AppleStepper(
+                            modifier = Modifier.homeSkeleton(0.16f), value = item.currentPage, max = item.pageCount,
+                            step = 5, onChange = { onQuickUpdateReadingPage(item, it) }
+                        )
+                    }
+                    if (stackStepper) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            label(Modifier.fillMaxWidth())
+                            Box(Modifier.align(Alignment.End)) { stepper() }
                         }
-                    )
+                    } else {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            label(Modifier.weight(1f))
+                            if (knownTotal) stepper()
+                        }
+                    }
                 }
             }
         }

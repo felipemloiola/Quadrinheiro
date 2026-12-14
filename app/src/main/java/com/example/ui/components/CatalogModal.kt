@@ -2,6 +2,7 @@ package com.example.ui.components
 
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.ui.platform.LocalDensity
@@ -10,7 +11,6 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -40,7 +40,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -57,6 +56,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.MenuBook
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Check
@@ -79,7 +79,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.blur
@@ -101,8 +100,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.invisibleToUser
-import androidx.compose.ui.semantics.semantics
 import kotlin.math.min
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -144,7 +141,7 @@ import kotlin.math.roundToInt
  * - Seleção de estrelas clicável e arrastável continuamente
  * - Mini calendário interativo ao tocar em "Data da leitura".
  */
-@OptIn(ExperimentalLayoutApi::class, ExperimentalComposeUiApi::class)
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun CatalogSheetModal(
     selectedComic: ComicEntry,
@@ -164,49 +161,44 @@ fun CatalogSheetModal(
     readerProfile: com.example.model.ReaderProfile = com.example.model.ReaderProfile(),
     onLogin: () -> Unit = {},
     closeTag: String = "modal_cancel_button",
-    allowFullPage: Boolean = true,
-    onSaveFromPage: (ComicEntry) -> Unit = onSave,
-    onDeleteFromPage: (String) -> Unit = onDelete,
-    isExternalOverlayOpen: Boolean = false,
-    modifier: Modifier = Modifier,
-    sourceComicId: String = selectedComic.id
+    onRegisterFromPage: ((ComicEntry) -> Unit)? = null,
+    recommendationContext: com.example.data.RecommendedComic? = null
 ) {
-    val motion by androidx.compose.runtime.rememberUpdatedState(com.example.ui.theme.LocalAppMotion.current)
     val mat = LocalAppleMaterials.current
     val s = mat.scheme
-    var draftComic by remember(selectedComic.id) { mutableStateOf(selectedComic) }
+    val comicKey = selectedComic.id to selectedComic.externalId
+    var draftComic by remember(comicKey) { mutableStateOf(selectedComic) }
     // Estados primitivos isolados para campos de alta frequência (zero recomposição cruzada entre itens da LazyColumn)
-    var draftTitle by remember(selectedComic.id) { mutableStateOf(selectedComic.title) }
-    var draftAuthors by remember(selectedComic.id) { mutableStateOf(selectedComic.authors) }
-    var draftStatus by remember(selectedComic.id) { mutableStateOf(selectedComic.status) }
-    var draftCurrentPage by remember(selectedComic.id) { mutableIntStateOf(selectedComic.currentPage) }
-    var draftRating by remember(selectedComic.id) { mutableFloatStateOf(selectedComic.rating) }
-    var draftFavorite by remember(selectedComic.id) { mutableStateOf(selectedComic.favorite) }
-    var draftReview by remember(selectedComic.id) { mutableStateOf(selectedComic.review) }
-    var draftReadDate by remember(selectedComic.id) { mutableStateOf(selectedComic.readDate) }
-    var draftRereadCount by remember(selectedComic.id) { mutableIntStateOf(selectedComic.rereadCount) }
-    var draftTags by remember(selectedComic.id) { mutableStateOf(selectedComic.tags) }
-    var draftMoments by remember(selectedComic.id) { mutableStateOf(selectedComic.moments) }
+    var draftTitle by remember(comicKey) { mutableStateOf(selectedComic.title) }
+    var draftAuthors by remember(comicKey) { mutableStateOf(selectedComic.authors) }
+    var draftStatus by remember(comicKey) { mutableStateOf(selectedComic.status) }
+    var draftCurrentPage by remember(comicKey) { mutableIntStateOf(selectedComic.currentPage) }
+    var draftRating by remember(comicKey) { mutableFloatStateOf(selectedComic.rating) }
+    var draftFavorite by remember(comicKey) { mutableStateOf(selectedComic.favorite) }
+    var draftReview by remember(comicKey) { mutableStateOf(selectedComic.review) }
+    var draftReadDate by remember(comicKey) { mutableStateOf(selectedComic.readDate) }
+    var draftRereadCount by remember(comicKey) { mutableIntStateOf(selectedComic.rereadCount) }
+    var draftTags by remember(comicKey) { mutableStateOf(selectedComic.tags) }
+    var draftMoments by remember(comicKey) { mutableStateOf(selectedComic.moments) }
 
-    var fullPageComic by remember(sourceComicId) { mutableStateOf<ComicEntry?>(null) }
-    var totalPagesInput by remember(selectedComic.id) { mutableStateOf(if (selectedComic.pageCount <= 1) "" else selectedComic.pageCount.toString()) }
-    val editorScope=androidx.compose.runtime.rememberCoroutineScope()
-    var pagesEdited by remember(selectedComic.id){mutableStateOf(false)}
-    var remoteInfo by remember(selectedComic.id){mutableStateOf<com.example.data.CatalogDetails?>(null)}
-    var pageEditorOpen by remember(selectedComic.id) { mutableStateOf(false) }
-    var metadataLoading by remember(selectedComic.id){mutableStateOf(false)}
-    var pagesError by remember(selectedComic.id) { mutableStateOf(false) }
-    var translationLoading by remember(selectedComic.id) { mutableStateOf(false) }
-    var translationFailed by remember(selectedComic.id) { mutableStateOf(false) }
-    var translationRetryToken by remember(selectedComic.id) { mutableIntStateOf(0) }
+    var fullPage by remember(comicKey) { mutableStateOf(false) }
+    var showWhyRecommendation by remember(comicKey) { mutableStateOf(false) }
+    val totalPagesInput = draftComic.pageCount.takeIf { it > 0 }?.toString().orEmpty()
+    var remoteInfo by remember(comicKey){mutableStateOf<com.example.data.CatalogDetails?>(null)}
+    var metadataLoading by remember(comicKey){mutableStateOf(selectedComic.pageCount <= 0)}
+    var readingPagesLoading by remember(comicKey) { mutableStateOf(selectedComic.pageCount <= 0) }
+    var metadataRetryToken by remember(comicKey) { mutableIntStateOf(0) }
+    var translationLoading by remember(comicKey) { mutableStateOf(false) }
+    var translationFailed by remember(comicKey) { mutableStateOf(false) }
+    var translationRetryToken by remember(comicKey) { mutableIntStateOf(0) }
 
-    var comicTagInput by remember(selectedComic.id) { mutableStateOf("") }
-    var showMiniCalendar by remember(selectedComic.id) { mutableStateOf(false) }
-    var momentNoteInput by remember(selectedComic.id) { mutableStateOf("") }
-    var momentPageInput by remember(selectedComic.id) {
+    var comicTagInput by remember(comicKey) { mutableStateOf("") }
+    var showMiniCalendar by remember(comicKey) { mutableStateOf(false) }
+    var momentNoteInput by remember(comicKey) { mutableStateOf("") }
+    var momentPageInput by remember(comicKey) {
         mutableStateOf(if (selectedComic.currentPage > 0) selectedComic.currentPage.toString() else "")
     }
-    var selectedMomentTag by remember(selectedComic.id) { mutableStateOf("⚡ Momento Épico") }
+    var selectedMomentTag by remember(comicKey) { mutableStateOf("⚡ Momento Épico") }
 
     fun snapshotDraftComic(): ComicEntry = draftComic.copy(
         title = draftTitle,
@@ -222,8 +214,39 @@ fun CatalogSheetModal(
         moments = draftMoments
     )
 
+    if (fullPage) {
+        val currentSnapshot = snapshotDraftComic()
+        com.example.ui.screens.ComicDetailDialog(currentSnapshot, readerProfile, allUserComics,
+            onClose = { fullPage = false },
+            onRegister = { next ->
+                draftComic = next
+                draftTitle = next.title
+                draftAuthors = next.authors
+                draftStatus = next.status
+                draftCurrentPage = next.currentPage
+                draftRating = next.rating
+                draftFavorite = next.favorite
+                draftReview = next.review
+                draftReadDate = next.readDate
+                draftRereadCount = next.rereadCount
+                draftTags = next.tags
+                draftMoments = next.moments
+            },
+            onCover = { draftComic = draftComic.copy(coverUrl = it) }, onLogin = onLogin,
+            onShare = { onShareComic(snapshotDraftComic(), SocialShareCardType.COMPLETED_READING, null) },
+            recommendationContext = recommendationContext)
+    }
+    if (showWhyRecommendation && recommendationContext != null) {
+        val curationVm: com.example.viewmodel.QuadrinheiroViewModel = androidx.lifecycle.viewmodel.compose.viewModel()
+        RecommendationExplanationSheet(
+            recommendation = recommendationContext,
+            controller = curationVm.curation,
+            onClose = { showWhyRecommendation = false }
+        )
+    }
+
     fun buildFinalComicForSave(): ComicEntry {
-        val count = CatalogPagePolicy.count(totalPagesInput) ?: 0
+        val count = draftComic.pageCount.takeIf { it in 1..CatalogPagePolicy.MAX_PAGES } ?: 0
         var finalComic = CatalogPagePolicy.withCount(snapshotDraftComic(), count)
         val pendingTag = comicTagInput.trim().replace(",", "")
         if (pendingTag.isNotEmpty() && !finalComic.tags.contains(pendingTag)) {
@@ -258,13 +281,9 @@ fun CatalogSheetModal(
         else sheet.snapToRest()
     }
     fun saveDraft() {
-        if (totalPagesInput.isNotBlank() && CatalogPagePolicy.count(totalPagesInput) == null) {
-            pagesError = true
-            pageEditorOpen = true
-            editorScope.launch { sheetScrollState.animateScrollToItem(0) }
-        } else onSave(buildFinalComicForSave())
+        onSave(buildFinalComicForSave())
     }
-    LaunchedEffect(draftComic.id, draftComic.externalId) {
+    LaunchedEffect(draftComic.id, draftComic.externalId, metadataRetryToken) {
         val requested = draftComic
         remoteInfo = null
         val hasEssentialData = requested.synopsisPtBr.isNotBlank() &&
@@ -275,13 +294,29 @@ fun CatalogSheetModal(
 
         if (hasEssentialData) {
             metadataLoading = false
+            readingPagesLoading = false
             return@LaunchedEffect
         }
 
         metadataLoading = true
+        readingPagesLoading = true
         try {
+            val fetched = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                val details = try { com.example.data.ComicVineCatalog.resolve(requested) }
+                catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
+                catch (_: Exception) { null }
+                details to com.example.data.CatalogPageCountResolver.resolve(requested, details)
+            }
+            readingPagesLoading = false
+            if (draftComic.id == requested.id && draftComic.externalId == requested.externalId) {
+                fetched.second?.let { count ->
+                    val updated = CatalogPagePolicy.withCount(snapshotDraftComic(), count)
+                    draftComic = updated
+                    draftCurrentPage = updated.currentPage
+                }
+            }
             val resolvedPair = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                val details = com.example.data.ComicVineCatalog.resolve(requested)
+                val details = fetched.first
                 val localPtSynopsis = if (details != null && details.description.isNotBlank() && !PortugueseComicTranslator.isPortugueseText(details.description)) {
                     PortugueseComicTranslator.translateSynopsisToPtBr(
                         rawSynopsis = details.description,
@@ -305,16 +340,6 @@ fun CatalogSheetModal(
             val resolvedAuthors = resolvedPair.third
             if (details != null && draftComic.id == requested.id && draftComic.externalId == requested.externalId) {
                 remoteInfo = details
-                CatalogPagePolicy.remoteCount(draftComic.pageCount, isExistingInShelf, pagesEdited, details.pageCount)?.let { count ->
-                    totalPagesInput = count.toString()
-                    val updatedWithCount = CatalogPagePolicy.withCount(
-                        draftComic.copy(status = draftStatus, currentPage = draftCurrentPage),
-                        count
-                    )
-                    draftComic = updatedWithCount
-                    draftCurrentPage = updatedWithCount.currentPage
-                    pagesError = false
-                }
                 if (draftAuthors.isBlank() && resolvedAuthors.isNotBlank()) {
                     draftAuthors = resolvedAuthors
                 }
@@ -330,7 +355,7 @@ fun CatalogSheetModal(
             }
         } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
         catch (_: Exception) { }
-        finally { metadataLoading = false }
+        finally { metadataLoading = false; readingPagesLoading = false }
     }
 
     val sheetShape = remember { RoundedRectangle(24f.dp) }
@@ -339,31 +364,24 @@ fun CatalogSheetModal(
     val resolvedSynopsis = remember(rawSynopsis) {
         PortugueseComicTranslator.formatCleanSynopsis(rawSynopsis)
     }
-    val sheetWidthFraction by animateFloatAsState(
-        targetValue = if (isSheetExpanded) 1f else 0.96f,
-        animationSpec = motion.spring(dampingRatio = 0.85f, stiffness = 420f),
-        label = "sheetWidthFraction"
-    )
     val isSheetScrollingOrMoving = sheetScrollState.isScrollInProgress || sheet.isMoving
 
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .imePadding()
-            .then(if (fullPageComic != null) Modifier.semantics { invisibleToUser() } else Modifier),
-        contentAlignment = Alignment.BottomCenter
-    ) {
+    if (!fullPage) {
         Box(
-            Modifier.matchParentSize()
-                .drawBehind { drawRect(Color.Black.copy(alpha = (if (s.isLight) .14f else .24f) * sheet.scrimFraction)) }
-                .clickable(onClickLabel = "Fechar painel") { sheet.dismiss() }
-        )
+            modifier = Modifier
+                .fillMaxSize()
+                .imePadding(),
+            contentAlignment = Alignment.BottomCenter
+        ) {
+        Box(Modifier.matchParentSize()
+            .drawBehind { drawRect(Color.Black.copy(alpha = (if (s.isLight) .14f else .24f) * sheet.scrimFraction)) }
+            .clickable(onClickLabel = "Fechar painel") { sheet.dismiss() })
         Box(
             modifier = Modifier
                 .graphicsLayer {
                     translationY = sheet.offset.coerceAtLeast(0f)
                 }
-                .fillMaxWidth(sheetWidthFraction)
+                .fillMaxWidth(if (isSheetExpanded) 1f else 0.96f)
                 .fillMaxHeight(0.96f)
                 .clip(sheetShape)
                 .pointerInput(Unit) {
@@ -405,7 +423,7 @@ fun CatalogSheetModal(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(24.dp)
-                            .then(sheet.dragModifier),
+                            .then(sheet.grabberModifier),
                         contentAlignment = Alignment.Center
                     ) {
                         Box(
@@ -424,12 +442,14 @@ fun CatalogSheetModal(
                         onClose = { sheet.dismiss() },
                         onShare = { onShareComic(buildFinalComicForSave(), SocialShareCardType.COMPLETED_READING, null) },
                         onSave = { saveDraft() },
+                        expandLabel = if (isSheetExpanded) "Recolher painel" else "Expandir painel",
+                        onToggleExpand = onToggleExpand,
                         modifier = sheet.dragModifier
                     )
 
                     // Compose and measure only the editor sections near the viewport.
                     val isSliderActive = com.kyant.backdrop.catalog.components.SliderTouchLock.isAnySliderActive
-                    val bottomOffsetDp = with(LocalDensity.current) { sheet.offset.coerceAtLeast(0f).toDp() }
+                    val bottomOffsetDp = with(LocalDensity.current) { sheet.restingOffset.toDp() }
                     LazyColumn(
                         modifier = Modifier
                             .weight(1f).fillMaxWidth().clipToBounds().testTag("editor_list"),
@@ -477,35 +497,47 @@ fun CatalogSheetModal(
                                         onRetryTranslation = { translationRetryToken++ }
                                     )
                                 }
-                                if (allowFullPage) {
+                                if (recommendationContext != null) {
                                     HorizontalDivider(color = mat.dividerColor, thickness = 0.5.dp)
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .heightIn(min = 48.dp)
+                                            .heightIn(min = 44.dp)
                                             .clip(RoundedCornerShape(10.dp))
-                                            .clickable { fullPageComic = snapshotDraftComic() }
+                                            .clickable { showWhyRecommendation = true }
                                             .padding(horizontal = 4.dp, vertical = 6.dp)
-                                            .testTag("open_comic_page"),
+                                            .testTag("open_why_recommendation"),
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Row(
+                                            modifier = Modifier.weight(1f),
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                                         ) {
                                             Icon(
-                                                imageVector = Icons.AutoMirrored.Filled.MenuBook,
+                                                imageVector = Icons.Default.AutoAwesome,
                                                 contentDescription = null,
                                                 tint = s.accentColor,
                                                 modifier = Modifier.size(16.dp)
                                             )
-                                            Text(
-                                                text = "Ver página da HQ",
-                                                color = s.accentColor,
-                                                fontSize = 13.5.sp,
-                                                fontWeight = FontWeight.SemiBold
-                                            )
+                                            Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                                Text(
+                                                    text = "Por que esta HQ?",
+                                                    color = s.accentColor,
+                                                    fontSize = 13.5.sp,
+                                                    fontWeight = FontWeight.SemiBold
+                                                )
+                                                if (recommendationContext.reasonLabel.isNotBlank()) {
+                                                    Text(
+                                                        text = recommendationContext.reasonLabel,
+                                                        color = s.textSecondary,
+                                                        fontSize = 11.5.sp,
+                                                        maxLines = 1,
+                                                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                                                    )
+                                                }
+                                            }
                                         }
                                         Icon(
                                             imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
@@ -515,15 +547,55 @@ fun CatalogSheetModal(
                                         )
                                     }
                                 }
+                                HorizontalDivider(color = mat.dividerColor, thickness = 0.5.dp)
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 44.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable { fullPage = true }
+                                        .padding(horizontal = 4.dp, vertical = 6.dp)
+                                        .testTag("open_comic_page"),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Filled.MenuBook,
+                                            contentDescription = null,
+                                            tint = s.accentColor,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Text(
+                                            text = "Ver página da HQ",
+                                            color = s.accentColor,
+                                            fontSize = 13.5.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                        contentDescription = null,
+                                        tint = s.accentColor.copy(alpha = 0.75f),
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
                             }
                         }
 
+                        item(key = "private-list-action", contentType = "private_list_action") {
+                            val curationViewModel: com.example.viewmodel.QuadrinheiroViewModel = androidx.lifecycle.viewmodel.compose.viewModel()
+                            AddToListAction(draftComic,curationViewModel.curation)
+                        }
                         item(key = "editor-section-2", contentType = "status_picker") {
                             CatalogStatusSegmentedBar(
                                 value = draftStatus,
                                 onChange = { nextStatus ->
                                     draftStatus = nextStatus
-                                    if (nextStatus == ReadingStatus.READ && draftComic.pageCount > 1) {
+                                    if (nextStatus == ReadingStatus.READ && draftComic.pageCount > 0) {
                                         draftCurrentPage = draftComic.pageCount
                                     }
                                 }
@@ -578,23 +650,32 @@ fun CatalogSheetModal(
                                     allowRereads = appSettings.allowRereads,
                                     showMiniCalendar = showMiniCalendar,
                                     onToggleMiniCalendar = { showMiniCalendar = !showMiniCalendar },
-                                    onChangeReadDate = { draftReadDate = it },
+                                    onChangeReadDate = {
+                                        if (showMiniCalendar) {
+                                            draftReadDate = it
+                                            showMiniCalendar = false
+                                        }
+                                    },
                                     onChangeRereadCount = { draftRereadCount = it }
                                 )
                             }
 
-                            if (draftStatus == ReadingStatus.READING && draftComic.pageCount > 1) {
+                            if (draftStatus == ReadingStatus.READING) {
                                 item(key = "editor-progress", contentType = "reading_progress") {
-                                    CatalogReadingProgressSection(
-                                        currentPageProvider = { draftCurrentPage },
-                                        pageCount = draftComic.pageCount,
-                                        accentColor = s.accentColor,
-                                        onChangePage = { v ->
-                                            val nextPage = v.coerceIn(0, draftComic.pageCount.coerceAtLeast(1))
-                                            draftCurrentPage = nextPage
-                                            momentPageInput = nextPage.toString()
-                                        }
-                                    )
+                                    if (draftComic.pageCount <= 0) {
+                                        CatalogReadingPagesUnavailable(readingPagesLoading) { metadataRetryToken++ }
+                                    } else {
+                                        CatalogReadingProgressSection(
+                                            currentPageProvider = { draftCurrentPage },
+                                            pageCount = draftComic.pageCount,
+                                            accentColor = s.accentColor,
+                                            onChangePage = { v ->
+                                                val nextPage = v.coerceIn(0, draftComic.pageCount.coerceAtLeast(1))
+                                                draftCurrentPage = nextPage
+                                                momentPageInput = nextPage.toString()
+                                            }
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -669,31 +750,21 @@ fun CatalogSheetModal(
                         }
 
                         item(key = "editor-section-6", contentType = "actions") {
+                            val destructiveRed = higDestructiveRed(!com.example.ui.theme.LocalIsDarkTheme.current)
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .shadow(6.dp, RoundedCornerShape(999.dp))
-                                        .clip(RoundedCornerShape(999.dp))
-                                        .background(s.accentBg)
-                                        .clickable { saveDraft() }
-                                        .padding(vertical = 14.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = "Salvar",
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = s.accentText
-                                    )
-                                }
+                                LiquidGlassPillButton(
+                                    label = "Salvar",
+                                    onClick = { saveDraft() },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    prominent = true
+                                )
 
                                 if (isExistingInShelf) {
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .clip(RoundedCornerShape(999.dp))
-                                            .background(Color(0xFFF43F5E).copy(alpha = 0.12f))
+                                            .background(destructiveRed.copy(alpha = 0.12f))
                                             .clickable { onDelete(draftComic.id) }
                                             .padding(vertical = 13.dp),
                                         horizontalArrangement = Arrangement.Center,
@@ -702,7 +773,7 @@ fun CatalogSheetModal(
                                         Icon(
                                             imageVector = Icons.Default.DeleteOutline,
                                             contentDescription = null,
-                                            tint = Color(0xFFF43F5E),
+                                            tint = destructiveRed,
                                             modifier = Modifier.size(16.dp)
                                         )
                                         Spacer(modifier = Modifier.width(6.dp))
@@ -710,7 +781,7 @@ fun CatalogSheetModal(
                                             text = "Excluir da biblioteca",
                                             fontSize = 12.5.sp,
                                             fontWeight = FontWeight.Bold,
-                                            color = Color(0xFFF43F5E),
+                                            color = destructiveRed,
                                             maxLines = 1,
                                             softWrap = false
                                         )
@@ -723,40 +794,7 @@ fun CatalogSheetModal(
             }
         }
     }
-    fullPageComic?.let { pageComic ->
-        com.example.ui.screens.ComicDetailDialog(
-            comic = pageComic,
-            profile = readerProfile,
-            library = allUserComics,
-            onClose = { fullPageComic = null },
-            onSaveRegistration = { next ->
-                onSaveFromPage(next)
-                if ((next.id.isNotBlank() && next.id == draftComic.id) ||
-                    (next.externalId.isNotBlank() && next.externalId == draftComic.externalId)
-                ) {
-                    draftComic = next
-                    draftTitle = next.title
-                    draftAuthors = next.authors
-                    draftStatus = next.status
-                    draftCurrentPage = next.currentPage
-                    draftRating = next.rating
-                    draftFavorite = next.favorite
-                    draftReview = next.review
-                    draftReadDate = next.readDate
-                    draftRereadCount = next.rereadCount
-                    draftTags = next.tags
-                    draftMoments = next.moments
-                    totalPagesInput = next.pageCount.takeIf { it > 0 }?.toString().orEmpty()
-                }
-            },
-            onDeleteRegistration = onDeleteFromPage,
-            onCover = { draftComic = draftComic.copy(coverUrl = it) },
-            onLogin = onLogin,
-            onShare = onShareComic,
-            useDialogWindow = false,
-            isExternalOverlayOpen = isExternalOverlayOpen
-        )
-    }
+}
 }
 
 /**
@@ -774,40 +812,26 @@ fun ComicInfoSynopsisSheetModal(
     allUserComics: List<ComicEntry> = emptyList(),
     onlineSequencePool: List<ComicEntry> = emptyList(),
     onSelectSequenceComic: (ComicEntry) -> Unit = {},
+    onOpenCatalogWithStatus: (ComicEntry, ReadingStatus) -> Unit,
+    onEditSavedComic: (ComicEntry) -> Unit,
     onDismiss: () -> Unit,
     onShareComic: (ComicEntry, SocialShareCardType, String?) -> Unit = { _, _, _ -> },
     readerProfile: com.example.model.ReaderProfile = com.example.model.ReaderProfile(),
     onLogin: () -> Unit = {},
-    onSaveRegistration: (ComicEntry) -> Unit,
-    onDeleteRegistration: (String) -> Unit,
-    onSaveFromPage: (ComicEntry) -> Unit,
-    onDeleteFromPage: (String) -> Unit,
-    isExternalOverlayOpen: Boolean = false
+    onCoverSelected: (ComicEntry, String) -> Unit = { _, _ -> },
+    onSaveRegistration:(ComicEntry)->Unit = { onOpenCatalogWithStatus(it,it.status) },
+    onDeleteRegistration:(String)->Unit = {},
+    recommendationContext: com.example.data.RecommendedComic? = null
 ) {
-    var expanded by remember { mutableStateOf(false) }
-    CatalogSheetModal(
-        selectedComic = savedEntry ?: comic,
-        isExistingInShelf = savedEntry != null,
-        isSheetExpanded = expanded,
-        appSettings = appSettings,
-        allUserComics = allUserComics,
-        onlineSequencePool = onlineSequencePool,
-        onSelectSequenceComic = onSelectSequenceComic,
-        onUpdateComic = {},
-        onToggleExpand = { expanded = !expanded },
-        onSetExpanded = { expanded = it },
-        onSave = onSaveRegistration,
-        onDelete = onDeleteRegistration,
-        onDismiss = onDismiss,
-        onShareComic = onShareComic,
-        readerProfile = readerProfile,
-        onLogin = onLogin,
-        closeTag = "synopsis_close_button",
-        onSaveFromPage = onSaveFromPage,
-        onDeleteFromPage = onDeleteFromPage,
-        isExternalOverlayOpen = isExternalOverlayOpen,
-        sourceComicId = comic.id
-    )
+    var expanded by remember {mutableStateOf(false)}
+    CatalogSheetModal(selectedComic=savedEntry ?: comic,isExistingInShelf=savedEntry!=null,isSheetExpanded=expanded,
+        appSettings=appSettings,allUserComics=allUserComics,onlineSequencePool=onlineSequencePool,
+        onSelectSequenceComic=onSelectSequenceComic,onUpdateComic={},onToggleExpand={expanded=!expanded},onSetExpanded={expanded=it},
+        onSave=onSaveRegistration,onDelete=onDeleteRegistration,onDismiss=onDismiss,onShareComic=onShareComic,
+        readerProfile=readerProfile,onLogin=onLogin,closeTag="synopsis_close_button",onRegisterFromPage={next->
+            val saved=com.example.model.catalogEntryForEditing(next,allUserComics)
+            if(saved!=null)onEditSavedComic(saved) else onOpenCatalogWithStatus(next,ReadingStatus.READ)
+        },recommendationContext=recommendationContext)
 }
 
 /**
@@ -823,26 +847,30 @@ fun ManualEntrySheetModal(
     val mat = LocalAppleMaterials.current
     val s = mat.scheme
     val shape = remember { RoundedRectangle(24f.dp) }
-    val sheet = rememberFluidSheet(onDismiss = onDismiss, onExpand = {})
+    val sheet = rememberFluidSheet(onDismiss = onDismiss)
     val listState = rememberLazyListState()
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .drawBehind { drawRect(Color.Black.copy(alpha = (if (s.isLight) 0.14f else 0.24f) * sheet.scrimFraction)) }
-            .clickable { sheet.dismiss() },
+            .imePadding(),
         contentAlignment = Alignment.BottomCenter
     ) {
+        Box(Modifier.matchParentSize()
+            .drawBehind { drawRect(Color.Black.copy(alpha = (if (s.isLight) .14f else .24f) * sheet.scrimFraction)) }
+            .clickable(onClickLabel = "Fechar painel") { sheet.dismiss() })
         Box(
             modifier = Modifier
                 .graphicsLayer { translationY = sheet.offset.coerceAtLeast(0f) }
                 .fillMaxWidth(0.96f)
                 .fillMaxHeight(0.96f)
                 .clip(shape)
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null
-                ) {}
+                .pointerInput(Unit) {
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false)
+                        waitForUpOrCancellation()
+                    }
+                }
         ) {
             Box(
                 modifier = Modifier.matchParentSize()
@@ -856,7 +884,7 @@ fun ManualEntrySheetModal(
                 )
             }
 
-            val manualBottomOffsetDp = with(LocalDensity.current) { sheet.offset.coerceAtLeast(0f).toDp() }
+            val manualBottomOffsetDp = with(LocalDensity.current) { sheet.restingOffset.toDp() }
             LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxWidth(),
@@ -881,7 +909,7 @@ fun ManualEntrySheetModal(
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = s.textSecondary,
-                            modifier = Modifier.heightIn(min = 48.dp).clickable(role = androidx.compose.ui.semantics.Role.Button, onClickLabel = "Cancelar nova edição") { sheet.dismiss() }.padding(horizontal = 8.dp, vertical = 12.dp)
+                            modifier = Modifier.clickable { sheet.dismiss() }
                         )
                         Text(
                             text = "Nova edição manual",
@@ -896,9 +924,7 @@ fun ManualEntrySheetModal(
                             color = s.accentColor,
                             modifier = Modifier
                                 .clip(RoundedCornerShape(99.dp))
-                                .heightIn(min = 48.dp)
-                                .clickable(role = androidx.compose.ui.semantics.Role.Button, onClickLabel = "Salvar nova edição") { onSave() }
-                                .padding(horizontal = 12.dp, vertical = 12.dp)
+                                .clickable { onSave() }
                                 .padding(horizontal = 8.dp, vertical = 4.dp)
                         )
                     }
@@ -938,22 +964,12 @@ fun ManualEntrySheetModal(
                 }
 
                 item(key = "manual-submit", contentType = "submit_button") {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(s.accentBg)
-                            .clickable { onSave() }
-                            .padding(vertical = 14.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = "Adicionar à Biblioteca",
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = s.accentText
-                        )
-                    }
+                    LiquidGlassPillButton(
+                        label = "Adicionar à Biblioteca",
+                        onClick = onSave,
+                        modifier = Modifier.fillMaxWidth(),
+                        prominent = true
+                    )
                 }
             }
         }
@@ -979,35 +995,70 @@ fun AdaptiveSidebarDrawer(
     onSelectTab: (String) -> Unit,
     onSelectShelfGenre: (String) -> Unit,
     onOpenLiquidGlassSettings: () -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    visible: Boolean = true
 ) {
     val motion by androidx.compose.runtime.rememberUpdatedState(com.example.ui.theme.LocalAppMotion.current)
     val mat = LocalAppleMaterials.current
     val s = mat.scheme
-    val scaleXAnim = remember { Animatable(0.35f) }
-    val scaleYAnim = remember { Animatable(0.65f) }
-    LaunchedEffect(Unit) {
-        launch {
-            scaleXAnim.animateTo(
-                targetValue = 1f,
-                animationSpec = motion.spring(dampingRatio = 0.50f, stiffness = 360f)
-            )
-        }
-        launch {
-            scaleYAnim.animateTo(
-                targetValue = 1f,
-                animationSpec = motion.spring(dampingRatio = 0.56f, stiffness = 290f)
-            )
+    var keepMounted by remember { mutableStateOf(visible) }
+    val scaleXAnim = remember { Animatable(if (visible && !motion.reduced) 0.35f else 1f) }
+    val scaleYAnim = remember { Animatable(if (visible && !motion.reduced) 0.65f else 1f) }
+    val alphaAnim = remember { Animatable(if (visible) 1f else 0f) }
+    val scrimAlpha = remember { Animatable(if (visible) 1f else 0f) }
+    LaunchedEffect(visible) {
+        if (visible) {
+            keepMounted = true
+            if (motion.reduced) {
+                scaleXAnim.snapTo(1f)
+                scaleYAnim.snapTo(1f)
+                alphaAnim.snapTo(1f)
+                scrimAlpha.snapTo(1f)
+            } else {
+                kotlinx.coroutines.coroutineScope {
+                    launch {
+                        scaleXAnim.animateTo(
+                            targetValue = 1f,
+                            animationSpec = motion.spring(dampingRatio = 0.50f, stiffness = 360f)
+                        )
+                    }
+                    launch {
+                        scaleYAnim.animateTo(
+                            targetValue = 1f,
+                            animationSpec = motion.spring(dampingRatio = 0.56f, stiffness = 290f)
+                        )
+                    }
+                    launch { alphaAnim.animateTo(1f, motion.tween(160)) }
+                    launch { scrimAlpha.animateTo(1f, motion.tween(180)) }
+                }
+            }
+        } else if (keepMounted) {
+            if (motion.reduced) {
+                scaleXAnim.snapTo(0.35f)
+                scaleYAnim.snapTo(0.65f)
+                alphaAnim.snapTo(0f)
+                scrimAlpha.snapTo(0f)
+            } else {
+                kotlinx.coroutines.coroutineScope {
+                    launch { scaleXAnim.animateTo(0.35f, motion.tween(160)) }
+                    launch { scaleYAnim.animateTo(0.65f, motion.tween(160)) }
+                    launch { alphaAnim.animateTo(0f, motion.tween(150)) }
+                    launch { scrimAlpha.animateTo(0f, motion.tween(160)) }
+                }
+            }
+            keepMounted = false
         }
     }
+    if (!keepMounted) return
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.14f))
+            .background(Color.Black.copy(alpha = 0.14f * scrimAlpha.value.coerceIn(0f, 1f)))
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
-                indication = null
+                indication = null,
+                enabled = visible
             ) { onDismiss() },
         contentAlignment = Alignment.CenterStart
     ) {
@@ -1019,6 +1070,7 @@ fun AdaptiveSidebarDrawer(
                 .graphicsLayer {
                     scaleX = scaleXAnim.value.coerceIn(0.35f, 1f)
                     scaleY = scaleYAnim.value.coerceIn(0.35f, 1f)
+                    alpha = alphaAnim.value.coerceIn(0f, 1f)
                     transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0f, 0.5f)
                 }
                 .liquidGlassNavSurface(
@@ -1067,7 +1119,7 @@ fun AdaptiveSidebarDrawer(
                         modifier = Modifier
                             .size(32.dp)
                             .inputWellSurface(CircleShape)
-                            .clickable { onDismiss() },
+                            .clickable(enabled = visible) { onDismiss() },
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
@@ -1130,7 +1182,7 @@ fun AdaptiveSidebarDrawer(
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(999.dp))
                                 .background(if (active) s.pillActiveBg else Color.Transparent)
-                                .clickable {
+                                .clickable(enabled = visible) {
                                     onSelectTab(id)
                                     onDismiss()
                                 }
@@ -1188,7 +1240,7 @@ fun AdaptiveSidebarDrawer(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(999.dp))
-                                .clickable {
+                                .clickable(enabled = visible) {
                                     onSelectShelfGenre(g)
                                     onSelectTab("shelf")
                                     onDismiss()
@@ -1246,7 +1298,7 @@ fun AdaptiveSidebarDrawer(
                     modifier = Modifier
                         .clip(RoundedCornerShape(999.dp))
                         .background(s.accentBg)
-                        .clickable {
+                        .clickable(enabled = visible) {
                             onOpenLiquidGlassSettings()
                             onDismiss()
                         }

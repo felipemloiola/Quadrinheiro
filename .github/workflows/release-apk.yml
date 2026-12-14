@@ -89,7 +89,7 @@ jobs:
               !Number.isSafeInteger(previous.versionCode) || previous.versionCode < 1) {
             throw new Error("The latest public release has an invalid Android update manifest.");
           }
-          const code = Math.max(1000 + Number(process.env.GITHUB_RUN_NUMBER), previous.versionCode + 1);
+          const code = Math.max(1100, 1000 + Number(process.env.GITHUB_RUN_NUMBER), previous.versionCode + 1);
           if (!Number.isSafeInteger(code) || code > 2147483647) {
             throw new Error("The next Android version code is out of range.");
           }
