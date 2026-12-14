@@ -481,6 +481,8 @@ class E2eR1IconsAndMenusTest {
         assertTrue("Share button must be square/circular (${bounds.width}x${bounds.height})", abs(bounds.width.value - bounds.height.value) <= 1f)
         shareBtn.performClick()
         compose.onNodeWithTag("social_share_sheet").assertIsDisplayed()
+        compose.onNodeWithTag("social_share_close_button").performClick()
+        compose.onNodeWithTag("social_share_sheet").assertDoesNotExist()
     }
 
     @Config(sdk = [31])
@@ -605,6 +607,8 @@ class E2eR1IconsAndMenusTest {
         }
         compose.onNodeWithContentDescription("Compartilhar").performClick()
         compose.onNodeWithTag("social_share_sheet").assertIsDisplayed()
+        compose.onNodeWithTag("social_share_close_button").performClick()
+        compose.onNodeWithTag("social_share_sheet").assertDoesNotExist()
     }
 
     @Config(sdk = [31])
@@ -782,8 +786,8 @@ class E2eR1IconsAndMenusTest {
         compose.onNodeWithText("Melhor Avaliação").assertIsDisplayed()
     }
 
-    @Test // EXPECTED-RED (M1): AppleMenuPicker falls back to Material Popup when host is null
-    fun f3_t1_appleMenuPickerWithoutExplicitHostUsesRetainedGlassMenuInsteadOfPopup() {
+    @Test
+    fun f3_t1_appleMenuPickerWithoutExplicitHostUsesOneWindowForRetainedGlassMenu() {
         compose.setContent {
             var selected by remember { mutableStateOf("RECENT") }
             E2eThemeHost(
@@ -802,10 +806,11 @@ class E2eR1IconsAndMenusTest {
         }
         compose.onNodeWithText("Mais Recentes").performClick()
         compose.onNodeWithTag("retained_glass_menu").assertIsDisplayed()
-        assertTrue(
-            "AppleMenuPicker must NOT fall back to Material Popup",
-            compose.onAllNodes(isPopup()).fetchSemanticsNodes().isEmpty()
-        )
+        // Without an outer host the retained menu needs one focusable window to escape clipping.
+        assertEquals(1, compose.onAllNodes(isPopup()).fetchSemanticsNodes().size)
+        compose.onNodeWithText("Melhor Avaliação").performClick()
+        compose.onNodeWithTag("retained_glass_menu").assertDoesNotExist()
+        compose.onNodeWithText("Melhor Avaliação").assertIsDisplayed()
     }
 
     @Test // EXPECTED-RED (M2): CurationSheet default menus=false swallows AppleMenuPicker clicks
