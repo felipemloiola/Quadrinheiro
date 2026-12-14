@@ -1,176 +1,137 @@
+<p align="center">
+  <img src="branding/quadrinheiro-logo.svg" width="128" alt="" />
+</p>
 
-# Quadrinheiro
+<h1 align="center">Quadrinheiro</h1>
 
 <p align="center">
-  <img src="branding/quadrinheiro-logo.svg" alt="Quadrinheiro logo" width="144" />
+  <strong>A comic book tracker for Android.</strong><br />
+  Organize the editions you own, save your place in each book, and plan your next read.
 </p>
 
 <p align="center">
-  <strong>Your comics, your reading journey, your collection.</strong><br />
-  An Android app for organizing comic books, tracking reading progress, and preserving the story of your collection.
-</p>
-
-<p align="center">
-  <a href="https://github.com/felipemloiola/Quadrinheiro/releases/latest">Download APK</a> ·
+  <a href="https://github.com/felipemloiola/Quadrinheiro/releases/latest"><strong>Download APK</strong></a> ·
+  <a href="#installation">Installation</a> ·
+  <a href="#development">Development</a> ·
   <a href="https://github.com/felipemloiola/Quadrinheiro/issues">Report an issue</a>
 </p>
 
-**Android 7.0+ · Kotlin · Jetpack Compose · Material 3**
+## A 36-second tour
 
-## App preview
+https://github.com/user-attachments/assets/bde4f302-aa1e-4031-8f3c-914a26ec3b6c
 
-https://github.com/user-attachments/assets/651c7d4e-e995-4a12-a539-594bf86fcc77
-
-The video highlights the real Home, Explore, and Profile screens, along with the comic library and reading features. The original in-app screenshots are shown in Portuguese; the promotional captions are in English.
-
-Quadrinheiro pairs a comic-book library with reading goals, personalized discovery, profiles, and a community. Its interface uses translucent materials, cover-inspired lighting, and spring-based motion. The appearance can be customized for different color schemes and accessibility needs.
-
-## Features
-
-### Home — keep reading
-
-- Pick up your current comic with page-by-page progress and quick reading controls.
-- See annual reading goals, completed titles, and reading statistics.
-- Jump back into recently added books and your personal library.
-- Track reading activity through a chronological journal.
-
-An internet connection is required. Firestore uses memory-only caching; small image and per-account recommendation caches avoid repeated downloads without providing an offline editing mode.
-
-### Explore — discover your next read
-
-- Browse editions and recommendations informed by your library, ratings, favorite publisher, and other preferences.
-- Explore categories with paginated loading and duplicate-aware catalog results that preserve distinct editions.
-- Switch between **Discover** and **Community** inside Explore.
-- Read and share reviews, ratings, posts, and comments in the Community. A signed-in account is required for community participation.
-- Recent discovery improvements avoid filling a personalized feed with generic showcase recommendations when user preferences or collection signals already exist.
-
-### Profile and Library — make the collection yours
-
-- Personalize your profile with a banner, avatar, biography, reading statistics, four favorite comics, and four favorite characters.
-- Crop and reframe wide profile banners; saved profile artwork and favorites are associated with your account.
-- Open **Library** from Profile, then switch between the **Shelf** and **Journal**.
-- Browse the shelf in grid, list, or sequence layouts; sort, search, and filter by reading status and genre.
-- Register comics manually and save tags, notes, ratings, reviews, and reading progress.
-- Keep notes and progress when moving a comic between **Read**, **Reading**, and **Want to Read**.
-
-### Catalog and comic details
-
-- Edition metadata, page counts, credits, and covers from **Metron**, with **Comic Vine**, **Open Library**, **Google Books**, and **Mercado Livre** as supplementary sources.
-- Character information supported by the **Superhero API**.
-- Expandable synopses and a direct action to view a comic's source page.
-- Original-language edition details are kept distinct from translated metadata. Missing publisher, synopsis, credits, or page counts are not fabricated.
-
-### Personalization, reading, and updates
-
-- Dark and light surfaces, accent and launcher-icon color options, adjustable text size, contrast, transparency, and reduced-motion preferences.
-- Reading-progress notifications and optional Live Updates / Now Bar behavior on compatible Android devices.
-- Home-screen widgets for current reading, recent comics, and goals, with theme-aware appearance.
-- Shareable reading, completion, and goal cards.
-- Google sign-in and per-account storage with Firebase synchronization.
-- In-app APK download, verification, and handoff to the Android package installer.
-
-**Recently improved:** personalized discovery behavior, theme-aware launcher icon previews, synchronization of launcher appearance with theme settings, and application of icon appearance changes after the app moves to the background.
+See how to find *Watchmen* in the catalog, organize your shelf, and pick up on **page 210 of 416**. The demo uses English labels. The Android app is in Portuguese.
 
 ## Installation
 
-1. Open the [latest GitHub Release](https://github.com/felipemloiola/Quadrinheiro/releases/latest).
-2. Download **`quadrinheiro.apk`**.
-3. Open the APK on a device running **Android 7.0 (API 24) or later**.
-4. If Android asks, allow installation from the app or browser used to open the APK, then confirm installation.
+Quadrinheiro requires **Android 7.0 (API 24) or later** and an **internet connection**.
 
-Future updates can be downloaded through Quadrinheiro once the version with the in-app updater is installed. Android still requires user confirmation before installing an update. The updater checks the package identity, version, size, SHA-256 hash, and signing certificate.
+1. Open the [latest release](https://github.com/felipemloiola/Quadrinheiro/releases/latest) on your Android device.
+2. Under **Assets**, download **`quadrinheiro.apk`** and open it.
+3. If Android asks, allow installation from the browser or file manager you used to open the APK. Confirm the installation.
 
-> **Privacy and compatibility:** your library and preferences are private to your account. Saving a rating or review may publish it to the Community. Lock-screen progress and Now Bar behavior vary by Android version, device, permissions, and privacy settings.
+For subsequent updates, Quadrinheiro downloads the APK and checks its package name, version, size, SHA-256 checksum, and signing certificate. Android asks you to confirm before installing it.
 
-## Technology
+## Reading and collecting
 
-| Area | Stack |
+### Build your library
+
+Find a comic by title and use its cover, publisher, creators, and page count to identify your edition. If the catalog is missing an edition, you can add it manually.
+
+- **Shelf** lets you switch between grid, list, and sequence views. Filter by reading status or genre, or search your collection.
+- **Lists** let you put a series in reading order, rank your favorites, or plan a reading project. Add notes to individual entries and choose a cover. Removing a list leaves the comics in your library.
+- **Journal** shows your reading history in chronological order.
+
+### Keep your place
+
+Mark a comic as **Want to Read**, **Reading**, or **Read**. Update your page from Home and check your annual goal, completed titles, and reading statistics. When the catalog provides a page count, progress reflects the edition you selected.
+
+Home screen widgets show current reads, recent additions, and goals. Progress notifications, Live Updates, and Samsung Now Bar support depend on your device, Android version, and notification settings.
+
+### Find your next read
+
+Explore uses your library, ratings, and favorite publisher to suggest comics. Open **Why this comic?** to see what informed a recommendation, ask for similar titles, or hide a suggestion. You can undo this feedback.
+
+Customize your profile with a banner, avatar, biography, favorite comics, and favorite characters. Sign in to share ratings, write reviews, and join discussions in Community.
+
+### Adjust the interface
+
+Choose a light or dark theme, accent color, and launcher icon. You can also change text size, increase contrast, reduce transparency, or limit motion.
+
+## Accounts, backups, and privacy
+
+| Account | Where your collection lives |
 | --- | --- |
-| Android app | Kotlin, Jetpack Compose, Material 3 |
-| UI and motion | Translucent / Liquid Glass-inspired surfaces, backdrop effects, shaders, Compose springs |
-| Images | Coil with bounded memory and disk caching |
-| Account and data | Firebase Authentication, Cloud Firestore, account-scoped SafeStorage |
-| Widgets | Jetpack Glance |
-| Catalog | Cloudflare Worker with upstream catalog integrations and caching |
-| Build / CI | Android Gradle Plugin 9.1.1, Gradle 9.3.1, JDK 21 |
-| Tests | JUnit, Robolectric, Android instrumentation tests, Firebase emulators |
+| Guest | On the current device. Export a backup before linking an account. |
+| Local email account | On the current device, separate from other accounts. |
+| Google account | Synced across devices through Firebase and Cloud Firestore. |
 
-The visual language takes inspiration from Apple's Human Interface Guidelines, but it is implemented using Android APIs. It is **not** an official Apple UI implementation. The app uses Android's native sans-serif font rather than bundling Apple's proprietary SF Pro fonts.
+- In Settings, export your collection as a **JSON backup**. Save a copy outside the app so you can restore it on another device.
+- When you save a **rating or review**, it may appear in Community. Use private notes for thoughts you want to keep to yourself.
+- A Google account lets you **publish a list**. Readers can see its name, description, and comics. Your notes and reading progress stay private.
 
-## Build from source
+## Development
 
-Prerequisites: Android Studio, **JDK 21**, Android SDK **36.1**, and **Gradle 9.3.1**. The repository currently uses an installed Gradle executable rather than including a `gradlew` wrapper script.
+Quadrinheiro is a native Android app built with **Kotlin**, **Jetpack Compose**, and **Material 3**. It uses Coil for images, Jetpack Glance for widgets, and a Cloudflare Worker for catalog requests.
 
-1. Clone the repository and open it in Android Studio.
-2. Configure your own Firebase project; place its Android configuration at `app/google-services.json` (ignored by Git).
-3. Enable Google Sign-In if needed, configure the Web OAuth client, and register the correct signing certificate fingerprints.
-4. Build a debug APK:
+### Build a debug APK
+
+Install **JDK 21**, **Gradle 9.3.1**, and **Android SDK Platform 36.1**. To match a published APK, check out its [release tag](https://github.com/felipemloiola/Quadrinheiro/releases).
+
+```sh
+git clone https://github.com/felipemloiola/Quadrinheiro.git
+cd Quadrinheiro
+```
+
+1. Open the project in Android Studio and set the Android SDK location.
+2. If the repository root has no `debug.keystore`, generate one using the command below. The debug build uses the same alias and development credentials as [CI](.github/workflows/ci-pr.yml).
+
+   ```sh
+   keytool -genkeypair -keystore debug.keystore -storetype JKS \
+     -storepass android -keypass android -alias androiddebugkey \
+     -keyalg RSA -keysize 2048 -validity 10000 \
+     -dname "CN=Android Debug,O=Android,C=US"
+   ```
+
+3. For Firebase features, register `com.aistudio.quadrinheiro.lqglas` in your Firebase project. Place its configuration in `app/google-services.json` and set `firestore_database_id` in [the Firebase resources](app/src/main/res/values/firebase_applet_config.xml) to your Firestore database ID.
+4. For Google sign-in, enable the Google provider, register the debug certificate fingerprints, and use a configuration that includes the Web OAuth client.
+
+Build the APK from the repository root.
 
 ```sh
 gradle :app:assembleDebug
 ```
 
-The resulting APK is written to `app/build/outputs/apk/debug/`.
+Gradle writes the APK to `app/build/outputs/apk/debug/`. Keep signing files and local Firebase configuration out of version control.
 
 ### Run tests
 
+Run these commands from the repository root. The catalog suite uses Node.js 22 in CI.
+
 ```sh
+node --test catalog-service/test/*.test.cjs
 gradle :app:testDebugUnitTest
 gradle :app:connectedDebugAndroidTest
 ```
 
-Authentication and security-rule tests may require the Firebase emulators. Instrumentation tests require a connected Android device or emulator; device-specific Samsung features still need validation on supported hardware.
+Instrumented tests require a connected Android device or emulator. For tests that exercise Firebase Authentication and Firestore rules, see the [emulator configuration](firebase.ci.json) and the [pull request workflow](.github/workflows/ci-pr.yml).
 
-### Catalog service
+### Project structure
 
-`catalog-service/` contains the Cloudflare Worker that mediates catalog access. Upstream provider credentials belong in **server-side secrets**, not in the APK, client configuration, or source control.
+| Location | What it contains |
+| --- | --- |
+| [Android app](app/src/main/java/com/example/) | Screens, UI components, themes, reading controls, widgets, and the APK updater |
+| [Data layer](app/src/main/java/com/example/data/) | Catalog search, recommendations, account storage, and synchronization |
+| [Catalog service](catalog-service/) | Cloudflare Worker, provider integrations, cache, and tests |
+| [Macrobenchmarks](macrobenchmark/) | Android performance benchmarks |
+| [Release workflow](.github/workflows/release-apk.yml) | APK signing, verification, and release publishing |
 
-```sh
-cd catalog-service
-npm ci
-npm test
-npx wrangler login
-npx wrangler secret put COMIC_VINE_API_KEY
-npx wrangler secret put SUPERHERO_API_KEY
-npx wrangler secret put METRON_API_KEY
-npx wrangler secret put APIFY_API_TOKEN
-npm run deploy
-```
+Catalog sources include Metron, Comic Vine, Open Library, and Google Books. The Superhero API supplies character data. Coverage varies by edition. Keep provider credentials in Cloudflare secrets and out of the APK. See the [catalog setup guide](catalog-service/README.md) for deployment instructions.
 
-For the release pipeline and APK signing checks, see [Release workflow](.github/workflows/release-apk.yml). For in-app updates, see [Update documentation](docs/ATUALIZACOES-NO-APP.md).
+## Support and credits
 
-## Repository layout
+[Report a bug](https://github.com/felipemloiola/Quadrinheiro/issues/new) with the app version, device model, Android version, and steps to reproduce it. Remove personal information from screenshots and logs before posting.
 
-```text
-app/src/main/java/com/example/
-├── data/          # Catalogs, persistence, translation, sync, caches
-├── model/         # Models and preferences
-├── reading/       # Reading session and notifications
-├── ui/components/ # Reusable controls and surfaces
-├── ui/screens/    # Screens and flows
-├── ui/theme/      # Colors, typography, motion policy
-├── updates/       # APK download and verification
-├── viewmodel/     # App state
-└── widget/        # Home-screen widgets
+Created by [Felipe Loiola](https://github.com/felipemloiola). The interface incorporates work from [AndroidLiquidGlass](https://github.com/Kyant0/AndroidLiquidGlass). See the [third-party notices](THIRD_PARTY_NOTICES.md) and [license files](licenses/).
 
-catalog-service/     # Cloudflare catalog service
-docs/                # Project and development documentation
-branding/            # Official Quadrinheiro logo
-```
-
-Storage tools account for overlapping application directories without double-counting. Recoverable caches and older temporary APKs can be cleaned without deleting libraries, accounts, or user backups. Comic covers and HTTP responses have separate size limits.
-
-## References
-
-- [UI and reading progress review](docs/REVISAO-HIG-NOW-BAR.md)
-- [Typography guidelines and Android adaptation](docs/TIPOGRAFIA.md)
-- [Apple Human Interface Guidelines](https://developer.apple.com/design/human-interface-guidelines)
-- [AndroidLiquidGlass / Backdrop](https://github.com/Kyant0/AndroidLiquidGlass)
-- [LiquidGlassKMP](https://github.com/philipplackner/LiquidGlassKMP)
-- [Third-party notices](licenses/)
-
-## Author and rights
-
-Created by [Felipe Loiola](https://github.com/felipemloiola).
-
-**All rights reserved.** Public source availability does not grant permission to redistribute the app or source code. Third-party dependencies and materials remain subject to their own licenses and terms.
+**All rights reserved.** Public access to the source code does not grant permission to redistribute the app or its source. Third-party materials remain subject to their respective licenses.
