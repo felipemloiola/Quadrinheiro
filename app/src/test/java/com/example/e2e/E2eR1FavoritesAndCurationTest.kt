@@ -11,6 +11,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
@@ -240,7 +241,7 @@ class E2eR1FavoritesAndCurationTest {
     }
 
     @Test
-    fun f5_t2_replacingFavoriteComicExcludesOtherSlotsAlreadySelectedComics() {
+    fun f5_t2_replacingFavoriteComicDisablesComicsFromOtherSlots() {
         val comicA = E2eTestHarness.fixtureComic(id = "fav-a", title = "HQ Alfa")
         val comicB = E2eTestHarness.fixtureComic(id = "fav-b", title = "HQ Beta Exclusiva")
         val comicC = E2eTestHarness.fixtureComic(id = "fav-c", title = "HQ Gama Disponível")
@@ -272,7 +273,9 @@ class E2eR1FavoritesAndCurationTest {
             compose.onAllNodesWithText("HQ Gama Disponível").fetchSemanticsNodes().isNotEmpty()
         }
         compose.onNodeWithText("HQ Gama Disponível").assertIsDisplayed()
-        compose.onNode(hasText("HQ Beta Exclusiva") and hasAnyAncestor(isDialog())).assertDoesNotExist()
+        compose.onNode(hasText("HQ Beta Exclusiva") and hasAnyAncestor(isDialog()))
+            .assertIsDisplayed().assertIsNotEnabled()
+            .assert(hasText("Já está nos favoritos", substring = true))
     }
 
     @Test
