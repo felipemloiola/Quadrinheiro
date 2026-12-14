@@ -29,14 +29,12 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -65,6 +63,8 @@ import com.example.ui.theme.LocalAppSettings
 import com.example.ui.theme.LocalAppleMaterials
 import com.example.ui.theme.LocalIOS27Theme
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
+
+private enum class AuthAction { Credentials, Google, PasswordReset }
 
 /**
  * Overload declarativo da AuthScreen baseado em estado único consolidado (`AuthScreenUiState`)
@@ -118,18 +118,15 @@ fun AuthScreen(
     val focusManager = LocalFocusManager.current
     val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
 
-    var authMode by rememberSaveable { mutableStateOf(initialMode) }
+    var authMode by rememberSaveable(initialMode) { mutableStateOf(initialMode) }
     var nameInput by rememberSaveable { mutableStateOf("") }
     var emailInput by rememberSaveable { mutableStateOf("") }
-    var passwordInput by rememberSaveable { mutableStateOf("") }
-    var confirmPasswordInput by rememberSaveable { mutableStateOf("") }
-    var passwordVisible by rememberSaveable { mutableStateOf(false) }
-    var confirmPasswordVisible by rememberSaveable { mutableStateOf(false) }
-    var localBanner by remember { mutableStateOf<AuthFeedbackBanner?>(null) }
-
-    LaunchedEffect(initialMode) {
-        authMode = initialMode
-    }
+    var passwordInput by remember { mutableStateOf("") }
+    var confirmPasswordInput by remember { mutableStateOf("") }
+    var passwordVisible by remember { mutableStateOf(false) }
+    var confirmPasswordVisible by remember { mutableStateOf(false) }
+    var submittedAction by rememberSaveable { mutableStateOf(AuthAction.Credentials) }
+    var fieldError by remember { mutableStateOf<Pair<AuthCredentialField, String>?>(null) }
 
     val formState = remember(
         authMode,
@@ -153,17 +150,22 @@ fun AuthScreen(
 
     val authBackdrop = rememberLayerBackdrop()
 
-    val submitPrimaryAction = {
+    val submitPrimaryAction = submit@{
+        if (isLoading) return@submit
+        submittedAction = AuthAction.Credentials
         focusManager.clearFocus()
         onClearFeedback()
         val validationError = AuthFormValidator.validateForm(formState)
         if (validationError != null) {
-            localBanner = AuthFeedbackBanner(
-                message = validationError,
-                type = AuthFeedbackType.ERROR
-            )
+            val field = when {
+                formState.mode == AuthMode.REGISTER && AuthFormValidator.validateName(formState.name) != null -> AuthCredentialField.Name
+                AuthFormValidator.validateEmail(formState.email) != null -> AuthCredentialField.Email
+                AuthFormValidator.validatePassword(formState.password, formState.mode == AuthMode.REGISTER) != null -> AuthCredentialField.Password
+                else -> AuthCredentialField.ConfirmPassword
+            }
+            fieldError = field to validationError
         } else {
-            localBanner = null
+            fieldError = null
             if (formState.mode == AuthMode.LOGIN) {
                 onLoginWithEmail(formState.trimmedEmail, formState.password)
             } else {
@@ -172,19 +174,13 @@ fun AuthScreen(
         }
     }
 
-    val activeBanner: AuthFeedbackBanner? = remember(localBanner, feedbackMessage, isFeedbackError) {
-        when {
-            localBanner != null -> localBanner
-            !feedbackMessage.isNullOrBlank() -> AuthFeedbackBanner(
-                message = feedbackMessage,
-                type = if (isFeedbackError) AuthFeedbackType.ERROR else AuthFeedbackType.SUCCESS
-            )
-            else -> null
-        }
+    val resetError = feedbackMessage?.takeIf { submittedAction == AuthAction.PasswordReset && isFeedbackError }
+    val activeBanner = feedbackMessage?.takeIf { it.isNotBlank() && resetError == null }?.let {
+        AuthFeedbackBanner(it, if (isFeedbackError) AuthFeedbackType.ERROR else AuthFeedbackType.SUCCESS)
     }
 
     val clearLocalAndRemoteFeedback = {
-        if (localBanner != null) localBanner = null
+        fieldError = null
         if (!feedbackMessage.isNullOrBlank()) onClearFeedback()
     }
 
@@ -229,7 +225,7 @@ fun AuthScreen(
                         focusManager.clearFocus()
                         keyboard?.hide()
                         authMode = nextMode
-                        localBanner = null
+                        fieldError = null
                         onClearFeedback()
                     }
                 )
@@ -259,29 +255,41 @@ fun AuthScreen(
                     onTogglePasswordVisible = { passwordVisible = !passwordVisible },
                     onToggleConfirmPasswordVisible = { confirmPasswordVisible = !confirmPasswordVisible },
                     onForgotPassword = {
-                        focusManager.clearFocus()
-                        localBanner = null
-                        onResetPassword(formState.trimmedEmail)
+                        if (!isLoading) {
+                            submittedAction = AuthAction.PasswordReset
+                            focusManager.clearFocus()
+                            onClearFeedback()
+                            val invalidEmail = AuthFormValidator.validateEmail(formState.email)
+                            fieldError = invalidEmail?.let { AuthCredentialField.Email to it }
+                            if (invalidEmail == null) onResetPassword(formState.trimmedEmail)
+                        }
                     },
-                    onSubmit = submitPrimaryAction
+                    onSubmit = submitPrimaryAction,
+                    resetEnabled = !isLoading,
+                    resetLoading = isLoading && submittedAction == AuthAction.PasswordReset,
+                    errorFor = { field -> fieldError?.takeIf { it.first == field }?.second
+                        ?: resetError?.takeIf { field == AuthCredentialField.Email } }
                 )
 
                 // 2.4 Ações Principais, Login com Google e Modo Convidado
                 AuthPrimaryActionsSection(
                     authMode = formState.mode,
                     isLoading = isLoading,
+                    primaryLoading = isLoading && submittedAction == AuthAction.Credentials,
+                    googleLoading = isLoading && submittedAction == AuthAction.Google,
                     isLinkingFromGuest = isLinkingFromGuest,
                     backdrop = authBackdrop,
                     onSubmitPrimary = submitPrimaryAction,
                     onLoginWithGoogle = {
+                        submittedAction = AuthAction.Google
                         focusManager.clearFocus()
-                        localBanner = null
+                        fieldError = null
                         onClearFeedback()
                         onLoginWithGoogle()
                     },
                     onContinueAsGuest = {
                         focusManager.clearFocus()
-                        localBanner = null
+                        fieldError = null
                         onClearFeedback()
                         // Sempre entra como convidado com app "zerado"; não apenas fecha o modal
                         onContinueAsGuest()
@@ -318,22 +326,16 @@ private fun AuthGlassScreenShellContent(
     ) {
         Box(
             modifier = Modifier
-                .fillMaxWidth()
                 .widthIn(max = 420.dp)
+                .fillMaxWidth()
         ) {
             if (onDismissModal != null) {
                 val closeCd = stringResource(R.string.auth_cd_close_modal)
-                val appSettings = LocalAppSettings.current
-                val closeSurface = if (appSettings.reduceTransparency) {
-                    Modifier.background(themeColors.bgSecondary, CircleShape)
-                } else {
-                    Modifier.liquidGlassNavSurface(shape = CircleShape, elevation = 4.dp)
-                }
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .size(48.dp)
-                        .then(closeSurface)
+                        .liquidGlassNavSurface(shape = com.kyant.shapes.ContinuousCapsule, elevation = 4.dp)
                         .clickable(role = Role.Button) { onDismissModal() }
                         .semantics { contentDescription = closeCd }
                         .testTag("auth_close_modal_button"),

@@ -158,7 +158,7 @@ class PerformanceRenderingOptimizationTest {
         org.junit.Assert.assertEquals(1920, stories.heightPx)
         org.junit.Assert.assertEquals(1080, feed.widthPx)
         org.junit.Assert.assertEquals(1080, feed.heightPx)
-        org.junit.Assert.assertEquals(3, com.example.ui.components.SocialShareCardType.entries.size)
+        org.junit.Assert.assertEquals(4, com.example.ui.components.SocialShareCardType.entries.size)
     }
 }
 

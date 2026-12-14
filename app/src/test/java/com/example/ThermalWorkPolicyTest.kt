@@ -1,6 +1,5 @@
 package com.example
 
-import android.app.Application
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.CacheMaintenance
@@ -24,7 +23,9 @@ class ThermalWorkPolicyTest {
         assertTrue(ImageMemoryPolicy.budgetBytes(32*mib,true)<=32*mib/10)
     }
 
-    @Config(application = Application::class)
+    // The production Application schedules the same migration asynchronously on startup.
+    // This test owns both calls and must create the legacy file before the first one.
+    @Config(application = android.app.Application::class)
     @Test fun legacyCacheMigrationRunsOnceAndNeverTouchesAccountData() {
         val context=ApplicationProvider.getApplicationContext<Context>()
         val storage=SafeStorage(context)

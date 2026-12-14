@@ -323,13 +323,16 @@ class QuadrinheiroAuthManager(
      */
     suspend fun signOut(activityContext: Context? = null) {
         storage.clearAuthSession()
+        auth?.signOut()
         withContext(Dispatchers.IO) {
-            runCatching { auth?.signOut() }
             if (activityContext != null) {
                 kotlinx.coroutines.withTimeoutOrNull(600L) {
-                    runCatching {
+                    try {
                         CredentialManager.create(activityContext)
                             .clearCredentialState(ClearCredentialStateRequest())
+                    } catch (cancel: kotlinx.coroutines.CancellationException) {
+                        throw cancel
+                    } catch (_: Exception) {
                     }
                 }
             }

@@ -16,6 +16,8 @@ data class CharacterResult(val id: String, val name: String, val originalName: S
 object CharacterDirectory {
     private val mutex = Mutex()
     @Volatile private var entries: List<CharacterResult>? = null
+    private val seedLock = Any()
+    private var seedEntries: List<CharacterResult>? = null
     internal val portuguese = mapOf(
         "Hal Jordan" to "Lanterna Verde", "John Stewart" to "Lanterna Verde", "Kyle Rayner" to "Lanterna Verde", "Guy Gardner" to "Lanterna Verde",
         "Raven" to "Ravena", "Starfire" to "Estelar", "Beast Boy" to "Mutano",
@@ -35,7 +37,12 @@ object CharacterDirectory {
         "Sandman" to "Sandman", "Dream" to "Sandman", "Morpheus" to "Sandman", "Sandman (Marvel)" to "Homem-Areia", "Flint Marko" to "Homem-Areia",
         "Punisher" to "Justiceiro", "Wolverine" to "Wolverine", "Deadpool" to "Deadpool", "Constantine" to "Constantine", "John Constantine" to "Constantine",
         "Black Bolt" to "Raio Negro", "Aquaman" to "Aquaman", "Supergirl" to "Supergirl", "Superboy" to "Superboy")
-    internal fun normalized(s: String) = Normalizer.normalize(s.lowercase(), Normalizer.Form.NFD).replace(Regex("\\p{M}"), "").replace(Regex("[^a-z0-9 ]"), " ").replace(Regex("\\s+"), " ").trim()
+    private val combiningMarks = Regex("\\p{M}")
+    private val nonSearchCharacters = Regex("[^a-z0-9 ]")
+    private val repeatedSpaces = Regex("\\s+")
+
+    internal fun normalized(s: String) = Normalizer.normalize(s.lowercase(), Normalizer.Form.NFD)
+        .replace(combiningMarks, "").replace(nonSearchCharacters, " ").replace(repeatedSpaces, " ").trim()
 
     internal fun display(name: String, real: String, publisher: String = ""): String {
         val pt = when {
@@ -141,12 +148,25 @@ object CharacterDirectory {
     internal fun searchLoaded(query: String): List<CharacterResult> = match(entries.orEmpty(), query)
 
     private var complete = false
+    private fun seed(context: Context): List<CharacterResult> = synchronized(seedLock) {
+        seedEntries ?: context.assets.open("character-seed.json").bufferedReader().use { parse(it.readText()) }
+            .also { seedEntries = it }
+    }
+
+    internal suspend fun searchSeed(context: Context, query: String): List<CharacterResult> =
+        withContext(Dispatchers.IO) { match(seed(context), query) }
+
+    internal suspend fun searchLocal(context: Context, query: String): List<CharacterResult> =
+        withContext(Dispatchers.IO) {
+            match(local(context) + seed(context), query)
+        }
+
     private fun local(context: Context): List<CharacterResult> {
         entries?.let { return it }
         val file = File(context.cacheDir, "character_directory_v2.json")
         val cached = if (file.exists() && file.length() < 2000000) runCatching { parse(file.readText()) }.getOrNull() else null
         complete = cached != null
-        return (cached ?: context.assets.open("character-seed.json").bufferedReader().use { parse(it.readText()) }).also { entries = it }
+        return (cached ?: seed(context)).also { entries = it }
     }
     suspend fun preload(context: Context) = withContext(Dispatchers.IO) {
         local(context)
@@ -162,21 +182,31 @@ object CharacterDirectory {
             } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel } catch (_: Exception) { }
         }
     }
-    suspend fun search(context: Context, query: String): List<CharacterResult> = withContext(Dispatchers.IO) {
-        val trimmed = query.trim()
-        val immediate = match(local(context), trimmed)
-        if (trimmed.isBlank()) return@withContext immediate
-        if (!complete) preload(context)
-        val indexed = match(entries.orEmpty(), trimmed)
-        val remote = try {
-            val cv = runCatching { ComicVineCatalog.characters(trimmed) }.getOrDefault(emptyList())
-            val sh = runCatching { ComicVineCatalog.superheroCharacters(trimmed) }.getOrDefault(emptyList())
-            match(cv + sh, trimmed)
-        } catch (cancel: kotlinx.coroutines.CancellationException) {
-            throw cancel
-        } catch (_: Exception) {
-            emptyList()
+    suspend fun search(context: Context, query: String): List<CharacterResult> =
+        searchWithAvailability(context, query).first
+
+    internal suspend fun searchWithAvailability(context: Context, query: String): Pair<List<CharacterResult>, Boolean> =
+        withContext(Dispatchers.IO) {
+            val trimmed = query.trim()
+            val immediate = match(local(context), trimmed)
+            if (trimmed.isBlank()) return@withContext immediate to true
+            if (!complete) preload(context)
+            val indexed = match(entries.orEmpty(), trimmed)
+            var available = false
+            suspend fun load(source: suspend () -> List<CharacterResult>): List<CharacterResult> = try {
+                source().also { available = true }
+            } catch (cancel: kotlinx.coroutines.CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                emptyList()
+            }
+            val remote = match(
+                load { ComicVineCatalog.characters(trimmed) } + load { ComicVineCatalog.superheroCharacters(trimmed) },
+                trimmed
+            )
+            val results = (immediate + indexed + remote)
+                .distinctBy { normalized(it.originalName) + "|" + normalized(it.name) }
+                .take(24)
+            results to available
         }
-        (immediate + indexed + remote).distinctBy { normalized(it.originalName) + "|" + normalized(it.name) }.take(24)
-    }
 }

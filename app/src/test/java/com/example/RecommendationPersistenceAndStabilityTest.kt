@@ -3,6 +3,7 @@ package com.example
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.PersonalizedDiscovery
+import com.example.data.ProfileShowcase
 import com.example.data.RecommendedComic
 import com.example.data.SafeStorage
 import com.example.data.StorageMaintenance
@@ -98,6 +99,36 @@ class RecommendationPersistenceAndStabilityTest {
         val c2Completed = c2.copy(status = ReadingStatus.READ)
         val hashDifferentStatus = PersonalizedDiscovery.computeCanonicalTasteFingerprint(listOf(c1, c2Completed), settings, "DC / Vertigo")
         assertNotEquals("Mudança de status deve alterar o tasteFingerprint", hashA, hashDifferentStatus)
+    }
+
+    @Test
+    fun tasteFingerprintTracksInferredSequencePrimaryAuthorAndExternalFavorites() {
+        val volume = sampleComic("owned", "Saga #1", authors = "Brian Vaughan, Fiona Staples")
+        val external = sampleComic("external", "Monstress")
+        fun hash(owned: ComicEntry, favorite: ComicEntry, universe: String = "Independentes"): String {
+            val settings = AppSettings(
+                profileFavoriteComicIds = listOf(favorite.id),
+                profileShowcaseDetails = mapOf("comic:" + favorite.id to ProfileShowcase.comicSnapshot(favorite))
+            )
+            return PersonalizedDiscovery.computeCanonicalTasteFingerprint(listOf(owned), settings, universe)
+        }
+        val initial = hash(volume, external)
+        assertNotEquals(initial, hash(volume.copy(title = "Saga #2"), external))
+        assertNotEquals(initial, hash(volume.copy(authors = "Fiona Staples, Brian Vaughan"), external))
+        assertNotEquals(initial, hash(volume, external.copy(authors = "Marjorie Liu")))
+        assertNotEquals(initial, hash(volume, external, "DC"))
+        assertEquals(initial, hash(volume, external.copy(coverUrl = "https://example.com/new-cover.jpg")))
+    }
+
+    @Test
+    fun completedEmptySnapshotRestoresAndRejectedWriteKeepsIt() {
+        val uid = "completed-empty-synthetic-reader"
+        assertTrue(storage.saveAccountRecommendationsSnapshot(uid, "current", emptyList(), 1, favoriteUniverse = "Mangás"))
+        assertFalse(storage.saveAccountRecommendationsSnapshot(uid, "outdated", emptyList(), 1, canCommit = { false }))
+        val loaded = storage.loadAccountRecommendationsSnapshot(uid)!!
+        assertEquals("current", loaded.tasteFingerprint)
+        assertEquals("Mangás", loaded.favoriteUniverse)
+        assertTrue(loaded.recommendations.isEmpty())
     }
 
     @Test

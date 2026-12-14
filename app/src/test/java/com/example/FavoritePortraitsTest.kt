@@ -3,6 +3,10 @@ package com.example
 import com.example.data.CatalogDetails
 import com.example.data.CharacterResult
 import com.example.data.FavoritePortraits
+import com.example.ui.screens.loadFavoriteCoverChoices
+import java.io.IOException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
@@ -54,5 +58,29 @@ class FavoritePortraitsTest {
         val art = listOf("https://comicvine.gamespot.com/a/uploads/original/1/art.jpg")
         assertTrue(FavoritePortraits.resourceImages(details("202", art), "101").isEmpty())
         assertTrue(FavoritePortraits.resourceImages(details("101", art, type = "volume"), "101").isEmpty())
+    }
+    @Test fun unavailableCoverSearchPreservesSavedArtAndSignalsRetry() = runBlocking {
+        val current = "https://images.example.com/current.jpg"
+        val offline: suspend () -> List<String> = { throw IOException("offline") }
+        assertEquals(listOf(current) to false, loadFavoriteCoverChoices(current, offline, offline, offline))
+        assertEquals(emptyList<String>() to false, loadFavoriteCoverChoices("", offline, offline, offline))
+    }
+
+    @Test fun completedCoverSearchWithNoAlternativesStillSignalsAvailability() = runBlocking {
+        val current = "https://images.example.com/current.jpg"
+        val offline: suspend () -> List<String> = { throw IOException("offline") }
+        val noAlternatives: suspend () -> List<String> = { emptyList() }
+        assertEquals(listOf(current) to true, loadFavoriteCoverChoices(current, offline, noAlternatives, offline))
+    }
+
+    @Test fun canceledCoverSearchDoesNotStartFallbackSources() = runBlocking {
+        var fallbackCalls = 0
+        val fallback: suspend () -> List<String> = { fallbackCalls++; emptyList() }
+        try {
+            loadFavoriteCoverChoices("", { throw CancellationException() }, fallback, fallback)
+            fail("Expected cancellation to propagate")
+        } catch (_: CancellationException) {
+            assertEquals(0, fallbackCalls)
+        }
     }
 }

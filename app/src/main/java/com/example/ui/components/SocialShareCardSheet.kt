@@ -11,44 +11,27 @@ import android.graphics.Canvas as AndroidCanvas
 import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path as AndroidPath
-import android.graphics.RadialGradient
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.drawable.BitmapDrawable
-import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
-import com.kyant.backdrop.backdrops.layerBackdrop
-import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.Canvas
+import android.util.Base64
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -56,106 +39,97 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Bookmark
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.Share
-import androidx.compose.material.icons.filled.Star
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
+import androidx.compose.material3.Button
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.asAndroidBitmap
-import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.layer.drawLayer
-import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.paneTitle
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.zIndex
-import android.util.Base64
-import androidx.compose.foundation.Image
-import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.offset
-import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.FileProvider
 import androidx.core.content.res.ResourcesCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
+import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.Coil
-import coil.compose.AsyncImage
-import coil.request.CachePolicy
 import coil.request.ImageRequest
+import com.example.MainActivity
 import com.example.R
-import com.example.data.CuratedCatalog
 import com.example.model.AppSettings
 import com.example.model.AppleAvatarPreset
+import com.example.model.AuthUiState
 import com.example.model.ComicEntry
 import com.example.model.ComicMoment
 import com.example.model.ReaderProfile
 import com.example.model.ReadingStatus
-import com.example.ui.screens.computeReadingStatistics
+import com.example.model.UserProfile
 import com.example.ui.screens.rememberAppleFitnessPalette
 import com.example.ui.theme.AppTheme
 import com.example.ui.theme.LocalAppleMaterials
-import com.example.ui.theme.LocalAppSettings
 import com.example.ui.theme.LocalIOS27Theme
-import com.example.ui.theme.LocalIsDarkTheme
-import com.example.ui.theme.PlusJakartaSansFamily
-import com.example.ui.theme.SfProDisplayFontFamily
-import com.example.ui.theme.SpaceGroteskTabularFamily
-import com.example.ui.theme.getIOS27ThemeColors
+import com.example.viewmodel.QuadrinheiroViewModel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.io.FileOutputStream
-import java.util.Locale
+import java.util.Calendar
 import kotlin.math.cos
-import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /**
@@ -165,9 +139,10 @@ import kotlin.math.sin
  * - C. GOAL_SUMMARY: Card "Resumo da Meta Anual / Mensal" (Anéis de Atividade, % no ano e páginas lidas)
  */
 enum class SocialShareCardType(val id: String, val label: String) {
-    COMPLETED_READING("completed", "Leitura Concluída"),
+    COMIC("comic", "HQ"),
+    COMPLETED_READING("completed", "Concluída"),
     EPIC_MOMENT("moment", "Momento"),
-    GOAL_SUMMARY("goals", "Resumo de Metas")
+    GOAL_SUMMARY("goals", "Metas")
 }
 
 /**
@@ -191,8 +166,12 @@ data class SocialShareRequest(
     val initialCardType: SocialShareCardType = SocialShareCardType.COMPLETED_READING,
     val comic: ComicEntry? = null,
     val initialMomentId: String? = null,
-    val initialGoalPeriod: String = "ANNUAL" // "ANNUAL" | "MONTHLY"
-)
+    val initialGoalPeriod: String = "ANNUAL",
+    val sessionOwner: String? = null
+) {
+    // Goal entry points provide ambient context. They do not request a particular edition.
+    internal val targetComic: ComicEntry? get() = comic.takeUnless { initialCardType == SocialShareCardType.GOAL_SUMMARY }
+}
 
 /**
  * Tags editoriais predefinidas para os Momentos Épicos & Citações.
@@ -204,25 +183,6 @@ val PREDEFINED_MOMENT_TAGS = listOf(
     "🎨 Arte Inesquecível",
     "🤯 Plot Twist"
 )
-
-/**
- * Formata datas ISO ("2026-10-30") para o formato editorial em português ("30 de Outubro de 2026").
- */
-fun formatPortugueseCompletionDate(rawDate: String): String {
-    val clean = rawDate.trim().take(10)
-    val parts = clean.split("-")
-    val monthNames = listOf(
-        "Janeiro", "Fevereiro", "Março", "Abril", "Maio", "Junho",
-        "Julho", "Agosto", "Setembro", "Outubro", "Novembro", "Dezembro"
-    )
-    if (parts.size == 3) {
-        val year = parts[0].toIntOrNull() ?: 2026
-        val monthIdx = ((parts[1].toIntOrNull() ?: 10) - 1).coerceIn(0, 11)
-        val day = (parts[2].toIntOrNull() ?: 30).coerceIn(1, 31)
-        return "Concluído em $day de ${monthNames[monthIdx]} de $year"
-    }
-    return "Concluído em 30 de Outubro de 2026"
-}
 
 /**
  * Resolve a cor atmosférica profunda derivada da capa da HQ (ex.: Batman: Ano Um -> Vermelho-Carmim profundo).
@@ -256,487 +216,177 @@ fun resolveAtmosphericAuraForComic(comic: ComicEntry?, sampledColor: Color?, fal
     }
 }
 
-/**
- * Formata a representação de estrelas douradas (ex.: "★ ★ ★ ★ ★  5.0").
- */
-fun formatGoldenStarsText(rating: Float): String {
-    val effective = if (rating <= 0f) 5.0f else rating.coerceIn(0.5f, 5.0f)
-    val fullStars = effective.toInt().coerceIn(0, 5)
-    val hasHalf = (effective - fullStars) >= 0.45f && fullStars < 5
-    val builder = StringBuilder()
-    for (i in 1..5) {
-        if (i > 1) builder.append(" ")
-        when {
-            i <= fullStars -> builder.append("★")
-            i == fullStars + 1 && hasHalf -> builder.append("★")
-            else -> builder.append("☆")
-        }
-    }
-    builder.append("  ")
-    builder.append(String.format(Locale.US, "%.1f", effective))
-    return builder.toString()
-}
-
-/**
- * Motor de Exportação e Compartilhamento Social Nativo (GraphicsLayer + Offscreen HD 1080x1920 / 1080x1080 + FileProvider + Intent.ACTION_SEND).
- */
-object SocialCardExporter {
+internal object SocialCardExporter {
 
     private const val SHARED_CARDS_SUBDIR = "shared_cards"
 
-    /**
-     * Renderiza um card social em altíssima resolução (1080x1920 para Stories 9:16 ou 1080x1080 para Feed 1:1)
-     * seguindo o design icônico do Letterboxd (fundo em gradiente atmosférico escuro para preto,
-     * avatar circular sobreposto no topo central da capa, título centralizado em branco bold,
-     * estrelas verdes #00E054 e assinatura "── ON ── ••• Quadrinheiro").
-     */
     fun renderHighResolutionCardBitmap(
-        cardType: SocialShareCardType,
+        facts: ShareCardFacts,
         aspectRatio: SocialShareAspectRatio,
-        comic: ComicEntry?,
-        momentNote: String,
-        momentTag: String,
-        momentPage: Int,
         profile: ReaderProfile,
-        allComics: List<ComicEntry>,
-        goalPeriodMode: String,
         auraColor: Color,
-        secondaryRingColor: Color,
-        thirdRingColor: Color,
+        starColor: Color,
         coverBitmap: Bitmap? = null,
         avatarBitmap: Bitmap? = null,
-        capturedGraphicsBitmap: Bitmap? = null,
-        starColor: Color = Color(0xFFFFD60A),
         customBoldTypeface: Typeface? = null
     ): Bitmap {
-        val targetW = aspectRatio.widthPx
-        val targetH = aspectRatio.heightPx
-
-        val output = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
+        val w = aspectRatio.widthPx
+        val h = aspectRatio.heightPx
+        val isStories = aspectRatio == SocialShareAspectRatio.STORIES_9_16
+        val output = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val canvas = AndroidCanvas(output)
         val boldTypeface = customBoldTypeface ?: Typeface.create("sans-serif", Typeface.BOLD)
-
-        // 1. Fundo em Gradiente Linear Vertical Puro Estilo Letterboxd:
-        // Topo em tom ardósia/atmosférico derivado da capa -> Transição linear suave -> Preto puro (#000000) na base
-        val topAtmospheric = mixColors(Color(0xFF4A5868), auraColor, 0.36f)
-        val midAtmospheric = mixColors(Color(0xFF252D36), auraColor, 0.20f)
-        val lowerDark = Color(0xFF0A0C0F)
-        val bottomPitchBlack = Color(0xFF000000)
-
-        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        val gradient = Paint().apply {
             shader = LinearGradient(
-                0f, 0f, 0f, targetH.toFloat(),
+                0f, 0f, 0f, h.toFloat(),
                 intArrayOf(
-                    topAtmospheric.toArgb(),
-                    midAtmospheric.toArgb(),
-                    lowerDark.toArgb(),
-                    bottomPitchBlack.toArgb()
+                    mixColors(Color(0xFF4A5868), auraColor, 0.36f).toArgb(),
+                    mixColors(Color(0xFF252D36), auraColor, 0.20f).toArgb(),
+                    Color(0xFF0A0C0F).toArgb(), android.graphics.Color.BLACK
                 ),
-                floatArrayOf(0f, 0.50f, 0.86f, 1f),
-                Shader.TileMode.CLAMP
+                floatArrayOf(0f, 0.50f, 0.86f, 1f), Shader.TileMode.CLAMP
             )
         }
-        canvas.drawRect(0f, 0f, targetW.toFloat(), targetH.toFloat(), bgPaint)
-
-        when (cardType) {
-            SocialShareCardType.COMPLETED_READING -> drawCompletedReadingCanvas(
-                canvas = canvas,
-                w = targetW,
-                h = targetH,
-                isStories = aspectRatio == SocialShareAspectRatio.STORIES_9_16,
-                comic = comic,
-                profile = profile,
-                auraColor = auraColor,
-                coverBitmap = coverBitmap,
-                avatarBitmap = avatarBitmap,
-                starColor = starColor,
-                boldTypeface = boldTypeface
-            )
-
-            SocialShareCardType.EPIC_MOMENT -> drawEpicMomentCanvas(
-                canvas = canvas,
-                w = targetW,
-                h = targetH,
-                isStories = aspectRatio == SocialShareAspectRatio.STORIES_9_16,
-                comic = comic,
-                momentNote = momentNote,
-                momentTag = momentTag,
-                momentPage = momentPage,
-                profile = profile,
-                auraColor = auraColor,
-                coverBitmap = coverBitmap,
-                avatarBitmap = avatarBitmap,
-                starColor = starColor,
-                boldTypeface = boldTypeface
-            )
-
-            SocialShareCardType.GOAL_SUMMARY -> drawGoalSummaryCanvas(
-                canvas = canvas,
-                w = targetW,
-                h = targetH,
-                isStories = aspectRatio == SocialShareAspectRatio.STORIES_9_16,
-                comics = allComics,
-                profile = profile,
-                periodMode = goalPeriodMode,
-                moveColor = auraColor,
-                exerciseColor = secondaryRingColor,
-                standColor = thirdRingColor,
-                avatarBitmap = avatarBitmap,
-                starColor = starColor,
-                boldTypeface = boldTypeface
-            )
+        canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), gradient)
+        val goals = facts.goals
+        if (goals != null) {
+            drawGoalSummaryCanvas(canvas, w, isStories, facts.title, goals, profile, auraColor, avatarBitmap, boldTypeface)
+        } else {
+            drawComicCanvas(canvas, w, isStories, facts, profile, auraColor, starColor, coverBitmap, avatarBitmap, boldTypeface)
         }
-
         return output
     }
 
-    private fun drawCompletedReadingCanvas(
+    private fun drawComicCanvas(
         canvas: AndroidCanvas,
         w: Int,
-        h: Int,
         isStories: Boolean,
-        comic: ComicEntry?,
+        facts: ShareCardFacts,
         profile: ReaderProfile,
         auraColor: Color,
+        starColor: Color,
         coverBitmap: Bitmap?,
         avatarBitmap: Bitmap?,
-        starColor: Color,
         boldTypeface: Typeface
     ) {
-        val title = comic?.displayTitle?.ifBlank { "Batman: Ano Um" } ?: "Batman: Ano Um"
-        val publisher = comic?.publisher?.ifBlank { "DC Comics" } ?: "DC Comics"
-        val rating = comic?.rating?.takeIf { it > 0f } ?: 5.0f
-
-        // Pôster / Capa centralizada em grande destaque com as medidas exatas do Letterboxd (708x1062 em 1080x1920)
-        val coverW = if (isStories) 708f else 392f
-        val coverH = coverW * 1.5f
-        val coverLeft = (w - coverW) / 2f
-        val coverTop = if (isStories) 316f else 110f
-        val coverRect = RectF(coverLeft, coverTop, coverLeft + coverW, coverTop + coverH)
-
-        drawLetterboxdPosterCoverOnCanvas(
-            canvas = canvas,
-            rect = coverRect,
-            coverBitmap = coverBitmap,
-            title = title,
-            publisher = publisher,
-            auraColor = auraColor,
-            cornerRadius = if (isStories) 22f else 14f
-        )
-
-        // Avatar circular sobreposto na borda superior central da capa:
-        // Diâmetro 121f (radius = 60.5f) com centro 28f acima da borda superior do pôster (~73% acima, ~27% sobreposto), SEM contorno
-        val avatarRadius = if (isStories) 60.5f else 38f
-        val avatarCenterY = coverRect.top - (if (isStories) 28f else 18f)
-        drawOverlappingCircularAvatarOnCanvas(
-            canvas = canvas,
-            cx = w / 2f,
-            cy = avatarCenterY,
-            radius = avatarRadius,
-            profile = profile,
-            avatarBitmap = avatarBitmap,
-            accentColor = auraColor,
-            boldTypeface = boldTypeface
-        )
-
-        // Título da Obra abaixo da capa (SF Pro Display Heavy/ExtraBold centralizado, espaçamento idêntico ao Letterboxd)
-        val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = android.graphics.Color.WHITE
-            textSize = if (isStories) 56f else 38f
-            typeface = boldTypeface
-            style = Paint.Style.FILL_AND_STROKE
-            strokeWidth = if (isStories) 1.1f else 0.75f
-            letterSpacing = -0.025f
+        val cx = w / 2f
+        val isMoment = facts.type == SocialShareCardType.EPIC_MOMENT
+        val coverW = when {
+            isMoment && isStories -> 510f
+            isMoment -> 312f
+            isStories -> 655f
+            else -> 374f
         }
-        val titleMaxW = (w - 140).coerceAtLeast(300)
-        val titleLayout = StaticLayout.Builder
-            .obtain(title, 0, title.length, titlePaint, titleMaxW)
-            .setAlignment(Layout.Alignment.ALIGN_CENTER)
-            .setMaxLines(2)
-            .setLineSpacing(0f, 0.94f)
-            .setIncludePad(false)
-            .build()
+        val coverTop = if (isStories) 290f else 112f
+        val coverRect = RectF(cx - coverW / 2f, coverTop, cx + coverW / 2f, coverTop + coverW * 1.5f)
+        drawLetterboxdPosterCoverOnCanvas(canvas, coverRect, coverBitmap, facts.title, auraColor)
 
-        val titleTopY = coverRect.bottom + (if (isStories) 63f else 36f)
-        canvas.save()
-        canvas.translate((w - titleMaxW) / 2f, titleTopY)
-        titleLayout.draw(canvas)
-        canvas.restore()
-
-        // Linha de Estrelas na cor configurada pelo usuário no app (espaçamento e tamanho exatos do Letterboxd)
-        val starsCenterY = titleTopY + titleLayout.height + (if (isStories) 62f else 36f)
-        drawLetterboxdStarRowOnCanvas(
-            canvas = canvas,
-            cx = w / 2f,
-            cy = starsCenterY,
-            rating = rating,
-            starColor = starColor,
-            starRadius = if (isStories) 14.5f else 10.5f,
-            starSpacing = if (isStories) 32.25f else 24f
-        )
-
-        // Assinatura: "────── ON ──────" + Logo Quadrinheiro + "Quadrinheiro" (alinhados exatamente à mesma largura)
-        val brandTopY = starsCenterY + (if (isStories) 76f else 46f)
-        drawLetterboxdBrandLockupOnCanvas(
-            canvas = canvas,
-            cx = w / 2f,
-            topY = brandTopY,
-            isStories = isStories,
-            boldTypeface = boldTypeface
-        )
-    }
-
-    private fun drawEpicMomentCanvas(
-        canvas: AndroidCanvas,
-        w: Int,
-        h: Int,
-        isStories: Boolean,
-        comic: ComicEntry?,
-        momentNote: String,
-        momentTag: String,
-        momentPage: Int,
-        profile: ReaderProfile,
-        auraColor: Color,
-        coverBitmap: Bitmap?,
-        avatarBitmap: Bitmap?,
-        starColor: Color,
-        boldTypeface: Typeface
-    ) {
-        val cleanPage = if (momentPage > 0) momentPage else (comic?.currentPage?.takeIf { it > 0 } ?: 84)
-        val cleanQuote = momentNote.trim().ifBlank {
-            comic?.moments?.firstOrNull()?.note?.ifBlank { null }
-                ?: comic?.review?.ifBlank { null }
-                ?: "Um momento decisivo que redefine toda a jornada do personagem com arte e narrativa impecáveis."
+        if (facts.type != SocialShareCardType.COMIC) {
+            val avatarRadius = if (isStories) 60f else 37f
+            drawOverlappingCircularAvatarOnCanvas(
+                canvas, cx, coverTop - avatarRadius / 2f, avatarRadius, profile, avatarBitmap, auraColor, boldTypeface
+            )
         }
-        val title = comic?.displayTitle?.ifBlank { "Watchmen: Edição Definitiva" } ?: "Watchmen: Edição Definitiva"
-        val publisher = comic?.publisher?.ifBlank { "DC / Vertigo" } ?: "DC / Vertigo"
-        val rating = comic?.rating?.takeIf { it > 0f } ?: 5.0f
 
-        val coverH = if (isStories) 690f else 340f
-        val coverW = coverH * (2f / 3f)
-        val coverLeft = (w - coverW) / 2f
-        val coverTop = if (isStories) 280f else 105f
-        val coverRect = RectF(coverLeft, coverTop, coverLeft + coverW, coverTop + coverH)
-
-        drawLetterboxdPosterCoverOnCanvas(
-            canvas = canvas,
-            rect = coverRect,
-            coverBitmap = coverBitmap,
-            title = title,
-            publisher = publisher,
-            auraColor = auraColor,
-            cornerRadius = if (isStories) 22f else 14f
-        )
-
-        val avatarRadius = if (isStories) 54f else 34f
-        drawOverlappingCircularAvatarOnCanvas(
-            canvas = canvas,
-            cx = w / 2f,
-            cy = coverRect.top - (if (isStories) 25f else 16f),
-            radius = avatarRadius,
-            profile = profile,
-            avatarBitmap = avatarBitmap,
-            accentColor = auraColor,
-            boldTypeface = boldTypeface
-        )
-
-        // Citação em destaque abaixo da capa
-        val quotePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = android.graphics.Color.WHITE
-            textSize = if (isStories) 40f else 26f
-            typeface = Typeface.create(Typeface.SERIF, Typeface.ITALIC)
+        val contentWidth = w - 160
+        var y = coverRect.bottom + if (isStories) 42f else 26f
+        if (facts.type == SocialShareCardType.COMPLETED_READING) {
+            y += drawCardText(canvas, "Concluída", y, w, contentWidth, if (isStories) 28f else 22f, boldTypeface, secondary = true)
+            y += if (isStories) 14f else 8f
         }
-        val formattedQuote = "“$cleanQuote”"
-        val maxQuoteW = (w - 180).coerceAtLeast(300)
-        val quoteLayout = StaticLayout.Builder
-            .obtain(formattedQuote, 0, formattedQuote.length, quotePaint, maxQuoteW)
-            .setAlignment(Layout.Alignment.ALIGN_CENTER)
-            .setMaxLines(if (isStories) 4 else 3)
-            .setLineSpacing(4f, 1.08f)
-            .build()
-
-        val quoteTopY = coverRect.bottom + (if (isStories) 54f else 28f)
-        canvas.save()
-        canvas.translate((w - maxQuoteW) / 2f, quoteTopY)
-        quoteLayout.draw(canvas)
-        canvas.restore()
-
-        val titleY = quoteTopY + quoteLayout.height + (if (isStories) 54f else 32f)
-        val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = android.graphics.Color.WHITE
-            textSize = if (isStories) 48f else 32f
-            typeface = boldTypeface
-            style = Paint.Style.FILL_AND_STROKE
-            strokeWidth = if (isStories) 0.95f else 0.65f
-            letterSpacing = -0.025f
-            textAlign = Paint.Align.CENTER
+        y += drawCardText(canvas, facts.title, y, w, contentWidth, if (isStories) 55f else 38f, boldTypeface, lines = 2)
+        listOfNotNull(facts.detail, facts.progress).forEach {
+            y += if (isStories) 14f else 8f
+            y += drawCardText(canvas, it, y, w, contentWidth, if (isStories) 32f else 24f, boldTypeface, secondary = true, lines = 2)
         }
-        val truncTitle = if (title.length > 34) title.take(33) + "…" else title
-        canvas.drawText(truncTitle, w / 2f, titleY, titlePaint)
-
-        val metaPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = android.graphics.Color.argb(180, 220, 225, 235)
-            textSize = if (isStories) 26f else 19f
-            typeface = boldTypeface
-            textAlign = Paint.Align.CENTER
+        facts.quote?.let {
+            y += if (isStories) 30f else 20f
+            y += drawCardText(
+                canvas, "“$it”", y, w, contentWidth, if (isStories) 38f else 26f,
+                Typeface.create(Typeface.SERIF, Typeface.ITALIC), lines = if (isStories) 4 else 3
+            )
         }
-        val metaY = titleY + (if (isStories) 40f else 26f)
-        canvas.drawText("Pág. $cleanPage", w / 2f, metaY, metaPaint)
-
-        val starsY = metaY + (if (isStories) 50f else 30f)
-        drawLetterboxdStarRowOnCanvas(
-            canvas = canvas,
-            cx = w / 2f,
-            cy = starsY,
-            rating = rating,
-            starColor = starColor,
-            starRadius = if (isStories) 14.5f else 10.5f,
-            starSpacing = if (isStories) 32.25f else 24f
-        )
-
-        val brandTopY = starsY + (if (isStories) 72f else 42f)
-        drawLetterboxdBrandLockupOnCanvas(
-            canvas = canvas,
-            cx = w / 2f,
-            topY = brandTopY,
-            isStories = isStories,
-            boldTypeface = boldTypeface
-        )
+        facts.rating?.let {
+            y += if (isStories) 46f else 31f
+            drawLetterboxdStarRowOnCanvas(
+                canvas, cx, y, it, starColor, if (isStories) 14.5f else 10.5f, if (isStories) 32.25f else 24f
+            )
+            y += if (isStories) 21f else 15f
+        }
+        drawLetterboxdBrandLockupOnCanvas(canvas, cx, y + if (isStories) 61f else 44f, isStories, boldTypeface)
     }
 
     private fun drawGoalSummaryCanvas(
         canvas: AndroidCanvas,
         w: Int,
-        h: Int,
         isStories: Boolean,
-        comics: List<ComicEntry>,
+        title: String,
+        goals: ShareGoalFacts,
         profile: ReaderProfile,
-        periodMode: String,
-        moveColor: Color,
-        exerciseColor: Color,
-        standColor: Color,
+        auraColor: Color,
         avatarBitmap: Bitmap?,
-        starColor: Color,
         boldTypeface: Typeface
     ) {
-        val stats = computeReadingStatistics(
-            comics = comics,
-            profile = profile,
-            accentColor = moveColor,
-            secondaryColor = exerciseColor
-        )
-        val isMonthly = periodMode == "MONTHLY"
-        val outerProgress = if (isMonthly) {
-            val mGoal = (stats.yearlyGoal / 12f).coerceAtLeast(1f)
-            (stats.currentMonthComics.toFloat() / mGoal).coerceIn(0f, 1f)
-        } else {
-            (stats.readComicsCount.toFloat() / stats.yearlyGoal.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
-        }
-        val innerProgress = (stats.dailyPagesPace.toFloat() / stats.dailyPagesGoal.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
-        val thirdProgress = (stats.activeMonthsCount.toFloat() / 12f).coerceIn(0f, 1f)
-        val pct = (outerProgress * 100f).roundToInt().coerceIn(0, 999)
-
-        val ringDiameter = if (isStories) 560f else 340f
-        val ringCx = w / 2f
-        val ringCy = if (isStories) 680f else 355f
-        val strokeW = ringDiameter * 0.13f
-        val gap = strokeW * 0.11f
-
-        val ringColors = listOf(moveColor, exerciseColor, standColor)
-        val ringValues = listOf(outerProgress, innerProgress, thirdProgress)
-
-        for (i in 0..2) {
-            val radius = (ringDiameter / 2f) - strokeW / 2f - i * (strokeW + gap)
-            val oval = RectF(ringCx - radius, ringCy - radius, ringCx + radius, ringCy + radius)
-
-            val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                style = Paint.Style.STROKE
-                strokeWidth = strokeW
-                strokeCap = Paint.Cap.ROUND
-                color = ringColors[i].copy(alpha = 0.22f).toArgb()
-            }
-            canvas.drawArc(oval, 0f, 360f, false, trackPaint)
-
-            val prog = ringValues[i].coerceIn(0f, 1f)
-            if (prog > 0.005f) {
-                val progPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    style = Paint.Style.STROKE
-                    strokeWidth = strokeW
-                    strokeCap = Paint.Cap.ROUND
-                    color = ringColors[i].toArgb()
-                }
-                canvas.drawArc(oval, -90f, (prog * 360f).coerceAtLeast(6f), false, progPaint)
-            }
-        }
-
+        val cx = w / 2f
+        val contentWidth = w - 160
+        val avatarY = if (isStories) 368f else 207f
+        val ringY = if (isStories) 854f else 484f
         drawOverlappingCircularAvatarOnCanvas(
-            canvas = canvas,
-            cx = w / 2f,
-            cy = ringCy - ringDiameter / 2f - (if (isStories) 76f else 48f),
-            radius = if (isStories) 56f else 36f,
-            profile = profile,
-            avatarBitmap = avatarBitmap,
-            accentColor = moveColor,
-            boldTypeface = boldTypeface
+            canvas, cx, avatarY, if (isStories) 63f else 44f, profile, avatarBitmap, auraColor, boldTypeface
         )
+        drawCardText(canvas, title, avatarY + if (isStories) 117f else 85f, w, contentWidth, if (isStories) 56f else 40f, boldTypeface)
 
-        val centerPctPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = android.graphics.Color.WHITE
-            textSize = if (isStories) 68f else 44f
-            typeface = boldTypeface
-            style = Paint.Style.FILL_AND_STROKE
-            strokeWidth = if (isStories) 1.1f else 0.7f
-            textAlign = Paint.Align.CENTER
-        }
-        val pctOffsetY = (centerPctPaint.descent() + centerPctPaint.ascent()) / 2f
-        canvas.drawText("$pct%", ringCx, ringCy - pctOffsetY, centerPctPaint)
-
-        val metricsTopY = ringCy + ringDiameter / 2f + (if (isStories) 94f else 54f)
-        val mainStatPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = android.graphics.Color.WHITE
-            textSize = if (isStories) 54f else 36f
-            typeface = boldTypeface
-            style = Paint.Style.FILL_AND_STROKE
-            strokeWidth = if (isStories) 1.05f else 0.7f
-            letterSpacing = -0.025f
-            textAlign = Paint.Align.CENTER
-        }
-        val pagesCount = if (isMonthly) stats.currentMonthPages else stats.totalPagesRead
-        canvas.drawText("$pagesCount páginas lidas", w / 2f, metricsTopY, mainStatPaint)
-
-        val subStatPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = android.graphics.Color.argb(195, 220, 225, 235)
-            textSize = if (isStories) 30f else 22f
-            typeface = boldTypeface
-            textAlign = Paint.Align.CENTER
-        }
-        val worksSubtitle = if (isMonthly) {
-            "${stats.currentMonthComics} quadrinhos em ${stats.currentMonthName}"
+        val pct = goals.progressPercent
+        val y = if (pct != null) {
+            val radius = if (isStories) 224f else 136f
+            val ring = RectF(cx - radius, ringY - radius, cx + radius, ringY + radius)
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeWidth = if (isStories) 52f else 35f
+                strokeCap = Paint.Cap.ROUND
+                color = auraColor.copy(alpha = 0.30f).toArgb()
+            }
+            canvas.drawOval(ring, paint)
+            paint.color = auraColor.toArgb()
+            if (pct > 0) canvas.drawArc(ring, -90f, pct.coerceAtMost(100) * 3.6f, false, paint)
+            drawCardText(canvas, "$pct%", ringY - if (isStories) 45f else 30f, w, contentWidth, if (isStories) 85f else 56f, boldTypeface)
+            ringY + radius + if (isStories) 115f else 74f
         } else {
-            "${stats.readComicsCount} de ${stats.yearlyGoal} quadrinhos no ano"
+            ringY - if (isStories) 30f else 22f
         }
-        val subY = metricsTopY + (if (isStories) 50f else 32f)
-        canvas.drawText(worksSubtitle, w / 2f, subY, subStatPaint)
+        drawCardText(canvas, goals.pageSummary, y, w, contentWidth, if (isStories) 52f else 36f, boldTypeface)
+        val subY = y + if (isStories) 88f else 56f
+        drawCardText(canvas, goals.workSummary, subY, w, contentWidth, if (isStories) 32f else 28f, boldTypeface, secondary = true)
+        drawLetterboxdBrandLockupOnCanvas(canvas, cx, subY + if (isStories) 138f else 92f, isStories, boldTypeface)
+    }
 
-        val starsY = subY + (if (isStories) 56f else 34f)
-        drawLetterboxdStarRowOnCanvas(
-            canvas = canvas,
-            cx = w / 2f,
-            cy = starsY,
-            rating = 5.0f,
-            starColor = starColor,
-            starRadius = if (isStories) 14.5f else 10.5f,
-            starSpacing = if (isStories) 32.25f else 24f
-        )
-
-        val brandTopY = starsY + (if (isStories) 76f else 44f)
-        drawLetterboxdBrandLockupOnCanvas(
-            canvas = canvas,
-            cx = w / 2f,
-            topY = brandTopY,
-            isStories = isStories,
-            boldTypeface = boldTypeface
-        )
+    private fun drawCardText(
+        canvas: AndroidCanvas,
+        text: String,
+        top: Float,
+        canvasWidth: Int,
+        width: Int,
+        size: Float,
+        boldTypeface: Typeface,
+        secondary: Boolean = false,
+        lines: Int = 1
+    ): Int {
+        val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = if (secondary) android.graphics.Color.argb(215, 232, 236, 244) else android.graphics.Color.WHITE
+            textSize = size
+            typeface = boldTypeface
+        }
+        val layout = StaticLayout.Builder.obtain(text, 0, text.length, paint, width)
+            .setAlignment(Layout.Alignment.ALIGN_CENTER)
+            .setMaxLines(lines)
+            .setEllipsize(android.text.TextUtils.TruncateAt.END)
+            .setIncludePad(false)
+            .build()
+        canvas.save()
+        canvas.translate((canvasWidth - width) / 2f, top)
+        layout.draw(canvas)
+        canvas.restore()
+        return layout.height
     }
 
     /**
@@ -747,7 +397,6 @@ object SocialCardExporter {
         rect: RectF,
         coverBitmap: Bitmap?,
         title: String,
-        publisher: String,
         auraColor: Color,
         cornerRadius: Float = 22f
     ) {
@@ -851,7 +500,7 @@ object SocialCardExporter {
             }
             canvas.drawRect(dstRect, gradPaint)
 
-            val initial = (profile.name.trim().firstOrNull()?.uppercaseChar() ?: 'F').toString()
+            val initial = (profile.name.trim().firstOrNull()?.uppercaseChar() ?: '•').toString()
             val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = android.graphics.Color.WHITE
                 textSize = radius * 0.90f
@@ -876,12 +525,7 @@ object SocialCardExporter {
         starRadius: Float,
         starSpacing: Float
     ) {
-        val effective = if (rating <= 0f) 5.0f else rating.coerceIn(0.5f, 5.0f)
-        val fullStars = effective.toInt().coerceIn(0, 5)
-        val hasHalf = (effective - fullStars) >= 0.45f && fullStars < 5
-        val totalSlots = fullStars + (if (hasHalf) 1 else 0)
-        val count = totalSlots.coerceIn(1, 5)
-
+        val count = kotlin.math.ceil(rating).toInt()
         val starPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.FILL
             color = starColor.toArgb()
@@ -892,11 +536,11 @@ object SocialCardExporter {
 
         for (i in 0 until count) {
             val starCx = startX + i * starSpacing
-            val isHalfStar = hasHalf && i == count - 1 && i >= fullStars
+            val fill = (rating - i).coerceIn(0f, 1f)
             val path = createFivePointStarPath(starCx, cy, starRadius, starRadius * 0.42f)
-            if (isHalfStar) {
+            if (fill < 1f) {
                 canvas.save()
-                canvas.clipRect(starCx - starRadius, cy - starRadius, starCx, cy + starRadius)
+                canvas.clipRect(starCx - starRadius, cy - starRadius, starCx - starRadius + 2f * starRadius * fill, cy + starRadius)
                 canvas.drawPath(path, starPaint)
                 canvas.restore()
             } else {
@@ -1092,109 +736,58 @@ object SocialCardExporter {
         )
     }
 
-    /**
-     * Salva o Bitmap PNG no diretório `cacheDir/shared_cards` e retorna o arquivo pronto para o FileProvider.
-     */
-    fun saveBitmapToSharedCacheFile(
-        context: Context,
-        bitmap: Bitmap,
-        fileNamePrefix: String = "quadrinheiro_card"
-    ): File {
+    fun saveBitmapToSharedCacheFile(context: Context, bitmap: Bitmap): File {
         com.example.data.CacheMaintenance.pruneSharedCards(context)
-        val sharedDir = File(context.cacheDir, SHARED_CARDS_SUBDIR)
-        if (!sharedDir.exists()) {
-            sharedDir.mkdirs()
+        val directory = File(context.cacheDir, SHARED_CARDS_SUBDIR).apply { mkdirs() }
+        val file = File.createTempFile("quadrinheiro_card_", ".png", directory)
+        try {
+            file.outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+            return file
+        } catch (error: Exception) {
+            file.delete()
+            throw error
         }
-        // Limpa arquivos antigos com mais de 1 hora para manter o cache enxuto
-        val cutoff = System.currentTimeMillis() - 3600_000L
-        sharedDir.listFiles()?.forEach { f ->
-            if (f.lastModified() < cutoff) {
-                runCatching { f.delete() }
-            }
-        }
-        val cleanPrefix = fileNamePrefix.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(32)
-        val outFile = File(sharedDir, "${cleanPrefix}_${System.currentTimeMillis()}.png")
-        FileOutputStream(outFile).use { fos ->
-            bitmap.compress(Bitmap.CompressFormat.PNG, 100, fos)
-            fos.flush()
-        }
-        return outFile
     }
 
-    /**
-     * Dispara a Folha de Compartilhamento Nativa do Android (`Intent.ACTION_SEND`) usando `FileProvider`.
-     */
-    fun shareBitmapWithAndroidSheet(
-        context: Context,
-        bitmap: Bitmap,
-        shareCaption: String
-    ): Boolean {
-        return runCatching {
-            val pngFile = saveBitmapToSharedCacheFile(context, bitmap)
-            val authority = "${context.packageName}.fileprovider"
-            val contentUri: Uri = FileProvider.getUriForFile(context, authority, pngFile)
-
-            val sendIntent = Intent(Intent.ACTION_SEND).apply {
-                type = "image/png"
-                putExtra(Intent.EXTRA_STREAM, contentUri)
-                putExtra(Intent.EXTRA_TEXT, shareCaption)
-                clipData = ClipData.newRawUri("Quadrinheiro Card", contentUri)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
-            val chooser = Intent.createChooser(sendIntent, "Compartilhar Card do Quadrinheiro").apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
-            context.startActivity(chooser)
-            true
-        }.getOrElse { false }
+    fun createShareChooser(fileContext: Context, file: File, caption: String): Intent {
+        val uri = FileProvider.getUriForFile(fileContext, "${fileContext.packageName}.fileprovider", file)
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "image/png"
+            putExtra(Intent.EXTRA_STREAM, uri)
+            putExtra(Intent.EXTRA_TEXT, caption)
+            clipData = ClipData.newRawUri("Cartão do Quadrinheiro", uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        return Intent.createChooser(intent, "Compartilhar cartão").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     }
 
-    /**
-     * Salva o Bitmap PNG diretamente na Galeria do dispositivo (`MediaStore.Images.Media` em `Pictures/Quadrinheiro`).
-     */
-    fun saveBitmapToDeviceGallery(
-        context: Context,
-        bitmap: Bitmap,
-        displayTitle: String
-    ): Boolean {
-        return runCatching {
-            val resolver = context.contentResolver
-            val cleanName = displayTitle.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(28).ifBlank { "card" }
-            val filename = "Quadrinheiro_${cleanName}_${System.currentTimeMillis()}.png"
-            val values = ContentValues().apply {
-                put(MediaStore.Images.Media.DISPLAY_NAME, filename)
-                put(MediaStore.Images.Media.MIME_TYPE, "image/png")
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/Quadrinheiro")
-                    put(MediaStore.Images.Media.IS_PENDING, 1)
-                }
-            }
-            val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return false
-            resolver.openOutputStream(uri)?.use { out ->
-                bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
-                out.flush()
-            }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+    suspend fun saveBitmapToDeviceGallery(context: Context, bitmap: Bitmap, fileName: String, stillCurrent: () -> Boolean): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || !stillCurrent()) return false
+        val resolver = context.contentResolver
+        val values = ContentValues().apply {
+            put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
+            put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+            put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/Quadrinheiro")
+            put(MediaStore.Images.Media.IS_PENDING, 1)
+        }
+        val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return false
+        var saved = false
+        try {
+            resolver.openOutputStream(uri)?.use { check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+                ?: return false
+            currentCoroutineContext().ensureActive()
+            if (stillCurrent()) {
                 values.clear()
                 values.put(MediaStore.Images.Media.IS_PENDING, 0)
-                resolver.update(uri, values, null, null)
+                saved = resolver.update(uri, values, null, null) > 0
             }
-            true
-        }.getOrElse { false }
+            return saved
+        } finally {
+            if (!saved) runCatching { resolver.delete(uri, null, null) }
+        }
     }
 }
 
-/**
- * Modal de Prévia e Exportação Social de Cards Estilo Apple (Apple Music Replay / Apple Books / Letterboxd):
- * - Permite alternar entre os 3 modelos:
- *   A. Card "Leitura Concluída" (9:16 Stories / 1:1 Feed)
- *   B. Card "Citação / Momento Épico" (ComicMoments)
- *   C. Card "Resumo da Meta Anual / Mensal" (Activity Rings)
- * - Captura o card com `GraphicsLayer.record` + exportador HD nativo (`1080x1920` ou `1080x1080`)
- * - Dispara a Folha de Compartilhamento Nativa (`Intent.ACTION_SEND`) ou salva na galeria.
- */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SocialShareCardSheetModal(
     request: SocialShareRequest,
@@ -1204,1180 +797,410 @@ fun SocialShareCardSheetModal(
     onShowToast: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
-    val motion by androidx.compose.runtime.rememberUpdatedState(com.example.ui.theme.LocalAppMotion.current)
-    val shareSheet = rememberFluidSheet(initialHeightFraction = 1f, onDismiss = onDismiss, onExpand = {})
+    val model = if (LocalViewModelStoreOwner.current is MainActivity) viewModel<QuadrinheiroViewModel>() else null
+    val owner = if (model == null) {
+        "isolated"
+    } else {
+        val auth by model.authUiState.collectAsStateWithLifecycle()
+        val user by model.currentUserProfile.collectAsStateWithLifecycle()
+        val cloud by model.cloudUser.collectAsStateWithLifecycle()
+        shareSessionOwner(auth, user, cloud?.uid)
+    }
+    val openingOwner = remember(request) { request.sessionOwner ?: owner }
+    if (owner == null || owner != openingOwner) {
+        val dismiss by rememberUpdatedState(onDismiss)
+        LaunchedEffect(request, owner) { dismiss() }
+        return
+    }
+    val target = request.targetComic
+    val reading = remember(target, allComics) { findShareReading(target, allComics) }
+    // Restore only choices made in this edition and this revision of the reading.
+    key(openingOwner, target?.id, target?.externalId, request.initialMomentId, reading) {
+        SocialShareSheetContent(request, allComics, reading, profile, appSettings, owner, {
+            model == null || shareSessionOwner(model.authUiState.value, model.currentUserProfile.value, model.cloudUser.value?.uid) == owner
+        }, onShowToast, onDismiss)
+    }
+}
+private fun shareSessionOwner(auth: AuthUiState, user: UserProfile?, cloudUid: String?): String? = when (auth) {
+    AuthUiState.Guest -> "guest_local"
+    AuthUiState.Authenticated -> user?.uid?.takeIf { it.isNotBlank() } ?: cloudUid ?: "local_default"
+    AuthUiState.Unauthenticated -> null
+}
 
+private data class ShareArtworkAssets(val cover: Bitmap?, val avatar: Bitmap?, val coverColor: Color?)
+private data class SharePreview(val bitmap: Bitmap, val description: String)
+
+@OptIn(ExperimentalCoroutinesApi::class)
+private val shareRenderingDispatcher = Dispatchers.Default.limitedParallelism(1)
+
+@Composable
+private fun SocialShareSheetContent(
+    request: SocialShareRequest,
+    allComics: List<ComicEntry>,
+    reading: ComicEntry?,
+    profile: ReaderProfile,
+    appSettings: AppSettings,
+    owner: String,
+    isCurrentOwner: () -> Boolean,
+    onShowToast: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
     val context = LocalContext.current
+    val appContext = context.applicationContext
+    val density = LocalDensity.current
     val scope = rememberCoroutineScope()
-    val mat = LocalAppleMaterials.current
-    val s = mat.scheme
-    val themeColors = com.example.ui.theme.LocalIOS27Theme.current
+    val scheme = LocalAppleMaterials.current.scheme
+    val theme = LocalIOS27Theme.current
     val fitnessPalette = rememberAppleFitnessPalette()
-    val effectiveStarColor = remember(
-        appSettings.shareStarsMatchTheme,
-        appSettings.themeId,
-        themeColors.accent,
-        s.accentColor,
-        fitnessPalette.moveRingColor
+    val target = request.targetComic
+    val requestedMoment = request.initialMomentId?.let { id ->
+        reading?.moments?.firstOrNull { it.id == id } ?: target?.moments?.firstOrNull { it.id == id }
+    }
+    val moments = (listOfNotNull(requestedMoment) + reading?.moments.orEmpty()).distinctBy { it.id }
+    val types = shareCardTypes(target, reading, requestedMoment != null)
+    var cardType by remember(request.initialCardType) { mutableStateOf(request.initialCardType.takeIf { it in types } ?: types.first()) }
+    var aspect by remember { mutableStateOf(SocialShareAspectRatio.STORIES_9_16) }
+    var period by remember(request.initialGoalPeriod) { mutableStateOf(ShareGoalPeriod.fromRequest(request.initialGoalPeriod)) }
+    var moment by remember { mutableStateOf(requestedMoment ?: moments.firstOrNull().takeUnless { reading?.status == ReadingStatus.READING }) }
+    var editedMoment by remember(moment) { mutableStateOf(moment) }
+    val calendar = remember { Calendar.getInstance() }
+    val facts = remember(request, allComics, profile.yearlyGoal, owner, cardType, period, editedMoment) {
+        resolveShareCardFacts(
+            request, owner, allComics, profile.yearlyGoal, calendar.get(Calendar.YEAR), calendar.get(Calendar.MONTH) + 1,
+            cardType, period, editedMoment, showReadingProgress = moment == null
+        )
+    } ?: return
+
+    val comic = target.takeUnless { facts.type == SocialShareCardType.GOAL_SUMMARY }
+    // Keep the URL tied to this edition. A matching title can refer to another edition's cover.
+    val coverUrl = comic?.coverUrl?.trim()?.replace("http://", "https://")?.ifBlank {
+        reading?.coverUrl?.trim()?.replace("http://", "https://").orEmpty()
+    }.orEmpty()
+    val avatarUrl = profile.avatarUrl.trim().takeUnless { facts.type == SocialShareCardType.COMIC }.orEmpty()
+    var assets by remember(coverUrl, avatarUrl) { mutableStateOf<ShareArtworkAssets?>(null) }
+    LaunchedEffect(coverUrl, avatarUrl) {
+        val cover = loadShareBitmap(appContext, coverUrl, 720, 1080)
+        val avatar = loadShareBitmap(appContext, avatarUrl, 240, 240)
+        val color = cover?.let { AmbientImageProcessor.calculateAverageCoverColor(it) }
+        assets = ShareArtworkAssets(cover, avatar, color)
+    }
+
+    val aura = resolveAtmosphericAuraForComic(comic, assets?.coverColor, fitnessPalette.moveRingColor)
+    val starColor = if (!appSettings.shareStarsMatchTheme) {
+        Color(0xFFFFD60A)
+    } else {
+        when (val appTheme = AppTheme.fromId(appSettings.themeId)) {
+            AppTheme.WHITE -> Color.White
+            AppTheme.BLACK -> if (appSettings.themeId == "SYSTEM_MONO" && theme.isDark) Color.White else Color(0xFFD4D4D8)
+            else -> appTheme.swatchDark
+        }
+    }
+
+    var closing by remember { mutableStateOf(false) }
+    var preview by remember(facts, aspect, assets, aura, starColor, profile) { mutableStateOf<SharePreview?>(null) }
+    var renderFailed by remember(facts, aspect, assets, aura, starColor, profile) { mutableStateOf(false) }
+    LaunchedEffect(facts, aspect, assets, aura, starColor, profile, closing) {
+        val loaded = assets ?: return@LaunchedEffect
+        if (closing) return@LaunchedEffect
+        try {
+            val bitmap = withContext(shareRenderingDispatcher) {
+                ensureActive()
+                val font = ResourcesCompat.getFont(appContext, R.font.sf_pro_display_bold)
+                SocialCardExporter.renderHighResolutionCardBitmap(facts, aspect, profile, aura, starColor, loaded.cover, loaded.avatar, font)
+            }
+            preview = SharePreview(bitmap, facts.description)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            renderFailed = true
+        }
+    }
+
+    val latestPreview by rememberUpdatedState(preview)
+    val latestOwnerCheck by rememberUpdatedState(isCurrentOwner)
+    val showNotice by rememberUpdatedState(onShowToast)
+    var isExporting by remember { mutableStateOf(false) }
+    var pickedDocumentPreview by remember { mutableStateOf<SharePreview?>(null) }
+    fun stillCurrent(value: SharePreview) = !closing && latestOwnerCheck() && latestPreview === value
+
+    val documentPicker = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("image/png")) { uri ->
+        val picked = pickedDocumentPreview
+        pickedDocumentPreview = null
+        if (uri == null || picked == null || !stillCurrent(picked)) {
+            isExporting = false
+            return@rememberLauncherForActivityResult
+        }
+        scope.launch {
+            try {
+                val saved = withContext(Dispatchers.IO) {
+                    appContext.contentResolver.openOutputStream(uri)?.use {
+                        picked.bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)
+                    } == true
+                }
+                if (stillCurrent(picked)) showNotice(if (saved) "Imagem salva." else "Não foi possível salvar a imagem.")
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                if (stillCurrent(picked)) showNotice("Não foi possível salvar a imagem.")
+            } finally {
+                isExporting = false
+            }
+        }
+    }
+
+    fun export(save: Boolean) {
+        val current = preview ?: return
+        if (isExporting || !stillCurrent(current)) return
+        isExporting = true
+        val filename = "Quadrinheiro_${System.currentTimeMillis()}.png"
+        if (save && Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            pickedDocumentPreview = current
+            try {
+                documentPicker.launch(filename)
+            } catch (_: Exception) {
+                pickedDocumentPreview = null
+                isExporting = false
+                showNotice("Não foi possível abrir o seletor de arquivos.")
+            }
+            return
+        }
+        scope.launch {
+            var temporaryFile: File? = null
+            var launched = false
+            try {
+                if (save) {
+                    val saved = withContext(Dispatchers.IO) {
+                        SocialCardExporter.saveBitmapToDeviceGallery(appContext, current.bitmap, filename) { stillCurrent(current) }
+                    }
+                    if (stillCurrent(current)) showNotice(if (saved) "Cartão salvo na galeria." else "Não foi possível salvar o cartão.")
+                } else {
+                    val file = withContext(Dispatchers.IO) {
+                        SocialCardExporter.saveBitmapToSharedCacheFile(appContext, current.bitmap).also { temporaryFile = it }
+                    }
+                    if (stillCurrent(current)) {
+                        context.startActivity(SocialCardExporter.createShareChooser(context, file, current.description))
+                        launched = true
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                if (stillCurrent(current)) showNotice(if (save) "Não foi possível salvar o cartão." else "Não foi possível compartilhar o cartão.")
+            } finally {
+                if (!launched && temporaryFile != null) withContext(NonCancellable + Dispatchers.IO) { temporaryFile?.delete() }
+                isExporting = false
+            }
+        }
+    }
+
+    val closeRequest = remember { mutableStateOf<() -> Unit>({}) }
+    Dialog(
+        onDismissRequest = { closeRequest.value() },
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
     ) {
-        if (!appSettings.shareStarsMatchTheme) {
-            Color(0xFFFFD60A)
-        } else {
-            val selectedAppTheme = com.example.ui.theme.AppTheme.fromId(appSettings.themeId)
-            when (selectedAppTheme) {
-                com.example.ui.theme.AppTheme.BLUE -> selectedAppTheme.swatchDark
-                com.example.ui.theme.AppTheme.RED -> selectedAppTheme.swatchDark
-                com.example.ui.theme.AppTheme.GREEN -> selectedAppTheme.swatchDark
-                com.example.ui.theme.AppTheme.PURPLE -> selectedAppTheme.swatchDark
-                com.example.ui.theme.AppTheme.ORANGE -> selectedAppTheme.swatchDark
-                com.example.ui.theme.AppTheme.WHITE -> Color(0xFFFFFFFF)
-                com.example.ui.theme.AppTheme.BLACK -> {
-                    if (appSettings.themeId == "SYSTEM_MONO") {
-                        if (themeColors.isDark) Color(0xFFFFFFFF) else Color(0xFFD4D4D8)
-                    } else {
-                        Color(0xFFD4D4D8)
+        // This dialog owns an opaque sheet. Don't sample the underlying activity across windows.
+        CompositionLocalProvider(LocalDensity provides density, LocalLiquidGlassBackdrop provides null) {
+            FullScreenDialogWindow()
+            val sheet = rememberFluidSheet(
+                initialHeightFraction = 1f,
+                onDismiss = onDismiss,
+                backEnabled = false,
+                onDragDismissRequest = { closing = true; true }
+            )
+            val dismissSheet: () -> Unit = { if (!closing) { closing = true; sheet.dismiss() } }
+            androidx.compose.runtime.SideEffect { closeRequest.value = dismissSheet }
+            var scrollDrag by remember { mutableFloatStateOf(0f) }
+            val dismissThreshold = with(density) { 95.dp.toPx() }
+            val pullToDismiss = remember(sheet, dismissThreshold) {
+                object : NestedScrollConnection {
+                    override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                        if (source != NestedScrollSource.UserInput || available.y >= 0f || scrollDrag == 0f) return Offset.Zero
+                        val consumed = available.y.coerceAtLeast(-scrollDrag)
+                        scrollDrag += consumed
+                        return Offset(0f, consumed)
+                    }
+
+                    override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                        if (source != NestedScrollSource.UserInput || available.y <= 0f || closing) return Offset.Zero
+                        scrollDrag += available.y
+                        return Offset(0f, available.y)
+                    }
+
+                    override suspend fun onPreFling(available: Velocity): Velocity {
+                        if (scrollDrag == 0f) return Velocity.Zero
+                        if (scrollDrag >= dismissThreshold) dismissSheet() else scrollDrag = 0f
+                        return Velocity(0f, available.y)
                     }
                 }
             }
-        }
-    }
 
-    // Se o request veio sem uma HQ específica (ex.: aberto a partir de Estatísticas), usa a última HQ lida ou em leitura
-    val targetComic = remember(request.comic, allComics) {
-        request.comic
-            ?: allComics.firstOrNull { it.status == ReadingStatus.READ }
-            ?: allComics.firstOrNull { it.status == ReadingStatus.READING }
-            ?: allComics.firstOrNull()
-    }
-
-    var selectedCardType by rememberSaveable(request.initialCardType) {
-        mutableStateOf(request.initialCardType)
-    }
-    val selectedAspectRatio = SocialShareAspectRatio.STORIES_9_16
-    var goalPeriodMode by rememberSaveable(request.initialGoalPeriod) {
-        mutableStateOf(request.initialGoalPeriod)
-    }
-
-    // Momentos salvos na HQ
-    val comicMoments = remember(targetComic) {
-        targetComic?.moments.orEmpty()
-    }
-    val initialMomentIndex = remember(comicMoments, request.initialMomentId) {
-        if (request.initialMomentId == null) 0
-        else comicMoments.indexOfFirst { it.id == request.initialMomentId }.coerceAtLeast(0)
-    }
-    var selectedMomentIndex by rememberSaveable(targetComic?.id, request.initialMomentId) {
-        mutableIntStateOf(initialMomentIndex)
-    }
-    val currentMoment = comicMoments.getOrNull(selectedMomentIndex)
-
-    var customMomentTag by rememberSaveable(currentMoment?.id, currentMoment?.tag) {
-        mutableStateOf(
-            currentMoment?.tag?.takeIf { it.isNotBlank() } ?: PREDEFINED_MOMENT_TAGS.first()
-        )
-    }
-    var customMomentPage by rememberSaveable(currentMoment?.id, currentMoment?.page, targetComic?.currentPage) {
-        mutableIntStateOf(
-            currentMoment?.page?.takeIf { it > 0 }
-                ?: targetComic?.currentPage?.takeIf { it > 0 }
-                ?: targetComic?.pageCount?.let { (it / 2).coerceAtLeast(1) }
-                ?: 84
-        )
-    }
-    var customMomentQuote by rememberSaveable(currentMoment?.id, currentMoment?.note, targetComic?.review) {
-        mutableStateOf(
-            currentMoment?.note?.takeIf { it.isNotBlank() }
-                ?: targetComic?.review?.takeIf { it.isNotBlank() }
-                ?: "Uma sequência memorável com narrativa envolvente e arte impressionante do início ao fim."
-        )
-    }
-
-    // Extrai a cor vibrante e o Bitmap de alta resolução da capa da HQ
-    val resolvedCoverUrl = remember(targetComic) {
-        val raw = targetComic?.coverUrl?.trim()?.replace("http://", "https://").orEmpty()
-        if (raw.isEmpty() || raw.contains("covers.openlibrary.org")) {
-            CuratedCatalog.findCoverUrlByTitle(targetComic?.title.orEmpty()) ?: raw
-        } else raw
-    }
-
-    var sampledCoverColor by remember(resolvedCoverUrl) { mutableStateOf<Color?>(null) }
-    var loadedCoverBitmap by remember(resolvedCoverUrl) { mutableStateOf<Bitmap?>(null) }
-    var loadedAvatarBitmap by remember(profile.avatarUrl) { mutableStateOf<Bitmap?>(null) }
-
-    LaunchedEffect(resolvedCoverUrl) {
-        if (resolvedCoverUrl.isNotBlank()) {
-            sampledCoverColor = AmbientImageProcessor.processAmbientCoverColor(
-                context = context,
-                rawUrl = resolvedCoverUrl,
-                dispatcher = Dispatchers.Default
-            )
-            loadedCoverBitmap = withContext(Dispatchers.IO) {
-                runCatching {
-                    val req = ImageRequest.Builder(context)
-                        .data(resolvedCoverUrl)
-                        .size(600, 900)
-                        .allowHardware(false)
-                        .memoryCachePolicy(CachePolicy.ENABLED)
-                        .diskCachePolicy(CachePolicy.ENABLED)
-                        .build()
-                    val res = Coil.imageLoader(context).execute(req)
-                    (res.drawable as? BitmapDrawable)?.bitmap
-                }.getOrNull()
-            }
-        }
-    }
-
-    LaunchedEffect(profile.avatarUrl) {
-        val rawAvatar = profile.avatarUrl.trim()
-        loadedAvatarBitmap = if (rawAvatar.startsWith("data:image")) {
-            withContext(Dispatchers.Default) {
-                runCatching {
-                    val base64Part = rawAvatar.substringAfter("base64,", "")
-                    val bytes = Base64.decode(base64Part, Base64.DEFAULT)
-                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                }.getOrNull()
-            }
-        } else if (rawAvatar.startsWith("http")) {
-            withContext(Dispatchers.IO) {
-                runCatching {
-                    val req = ImageRequest.Builder(context)
-                        .data(rawAvatar)
-                        .size(240, 240)
-                        .allowHardware(false)
-                        .memoryCachePolicy(CachePolicy.ENABLED)
-                        .diskCachePolicy(CachePolicy.ENABLED)
-                        .build()
-                    val res = Coil.imageLoader(context).execute(req)
-                    (res.drawable as? BitmapDrawable)?.bitmap
-                }.getOrNull()
-            }
-        } else {
-            null
-        }
-    }
-
-    val auraColor by animateColorAsState(
-        targetValue = resolveAtmosphericAuraForComic(
-            comic = targetComic,
-            sampledColor = sampledCoverColor,
-            fallbackAccent = fitnessPalette.moveRingColor
-        ),
-        animationSpec = motion.tween(420),
-        label = "socialCardAuraColor"
-    )
-
-    val shareBackdrop = com.kyant.backdrop.backdrops.rememberLayerBackdrop()
-
-    // GraphicsLayer para gravação nativa acelerada por hardware do Card Compose
-    var isExporting by remember { mutableStateOf(false) }
-
-    suspend fun generateFinalShareBitmap(): Bitmap {
-        val sfBoldTypeface = runCatching {
-            ResourcesCompat.getFont(context, R.font.sf_pro_display_bold)
-        }.getOrNull()
-
-        return withContext(Dispatchers.Default) {
-            SocialCardExporter.renderHighResolutionCardBitmap(
-                cardType = selectedCardType,
-                aspectRatio = selectedAspectRatio,
-                comic = targetComic,
-                momentNote = customMomentQuote,
-                momentTag = customMomentTag,
-                momentPage = customMomentPage,
-                profile = profile,
-                allComics = allComics,
-                goalPeriodMode = goalPeriodMode,
-                auraColor = auraColor,
-                secondaryRingColor = fitnessPalette.exerciseRingColor,
-                thirdRingColor = fitnessPalette.standRingColor,
-                coverBitmap = loadedCoverBitmap,
-                avatarBitmap = loadedAvatarBitmap,
-                capturedGraphicsBitmap = null,
-                starColor = effectiveStarColor,
-                customBoldTypeface = sfBoldTypeface
-            )
-        }
-    }
-
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .zIndex(65f)
-            .drawBehind { drawRect(Color.Black.copy(alpha = .36f * shareSheet.scrimFraction)) }
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null
-            ) { shareSheet.dismiss() },
-        contentAlignment = Alignment.BottomCenter
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .widthIn(max = 560.dp)
-                .fillMaxHeight(.94f)
-                .testTag("social_share_sheet")
-                .graphicsLayer { translationY = shareSheet.offset }
-                .clip(RoundedCornerShape(topStart = 30.dp, topEnd = 30.dp))
-
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null
-                ) {}
-                .windowInsetsPadding(WindowInsets.navigationBars)
-        ) {
-            Box(Modifier.matchParentSize().background(themeColors.bgSecondary)
-                .layerBackdrop(shareBackdrop))
-            androidx.compose.runtime.CompositionLocalProvider(LocalLiquidGlassBackdrop provides shareBackdrop) {
-            Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            // Grabber superior
-            Box(
-                modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp).then(shareSheet.dragModifier)
-                    .testTag("social_share_grabber").padding(vertical = 8.dp),
-                contentAlignment = Alignment.Center
-            ) {
+            Box(Modifier.fillMaxSize()) {
                 Box(
-                    modifier = Modifier
-                        .width(42.dp)
-                        .height(5.dp)
-                        .clip(RoundedCornerShape(99.dp))
-                        .background(s.textSecondary.copy(alpha = 0.45f))
+                    Modifier.matchParentSize()
+                        .drawBehind { drawRect(Color.Black.copy(alpha = .36f * sheet.scrimFraction)) }
+                        .pointerInput(sheet) { detectTapGestures { dismissSheet() } }
                 )
-            }
-
-            // Cabeçalho do Modal de Compartilhamento Social
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Fechar",
-                    fontSize = 13.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = s.textSecondary,
-                    modifier = Modifier
-                        .testTag("social_share_close_button")
-                        .heightIn(min = 44.dp)
-                        .clip(RoundedCornerShape(999.dp))
-                        .clickable { shareSheet.dismiss() }
-                        .padding(horizontal = 10.dp, vertical = 6.dp)
-                )
-
                 Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(horizontal = 6.dp),
+                    Modifier.align(Alignment.BottomCenter).statusBarsPadding().imePadding()
+                        .padding(horizontal = 6.dp).widthIn(max = 560.dp).fillMaxWidth().fillMaxHeight(.94f)
+                        .graphicsLayer { translationY = maxOf(sheet.offset, scrollDrag) }
+                        .clip(RoundedCornerShape(topStart = 30.dp, topEnd = 30.dp))
+                        .background(theme.bgSecondary)
+                        .pointerInput(Unit) {
+                            // Hit-test the sheet above the scrim without giving blank space an accessibility action.
+                            awaitPointerEventScope { while (true) awaitPointerEvent() }
+                        }
+                        .windowInsetsPadding(WindowInsets.navigationBars)
+                        .testTag("social_share_sheet")
+                        .semantics { paneTitle = "Compartilhar" },
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    Text(
-                        text = "Compartilhar",
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = s.textPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-
-                Spacer(Modifier.width(60.dp))
-            }
-
-            // Seletor Segmentado Liquid Glass dos 3 Modelos de Card (Leitura Concluída | Momento | Metas)
-            AppleSegmentedPicker(
-                value = selectedCardType,
-                onChange = { selectedCardType = it },
-                options = listOf(
-                    SegmentOption(SocialShareCardType.COMPLETED_READING, "Concluída"),
-                    SegmentOption(SocialShareCardType.EPIC_MOMENT, "Momento"),
-                    SegmentOption(SocialShareCardType.GOAL_SUMMARY, "Metas")
-                )
-            )
-
-            // Área rolável central: Prévia ao vivo do Card + Controles contextuais do modelo selecionado
-            Column(
-                modifier = Modifier
-                    .weight(1f, fill = false)
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState()),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(14.dp)
-            ) {
-                // Container de Prévia do Card (Grava em GraphicsLayer em tempo real!)
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth(
-                            if (selectedAspectRatio == SocialShareAspectRatio.STORIES_9_16) 0.78f else 0.90f
-                        )
-                        .aspectRatio(selectedAspectRatio.aspectRatio)
-                        .shadow(22.dp, RoundedCornerShape(24.dp), spotColor = Color.Black.copy(alpha = 0.65f))
-                        .clip(RoundedCornerShape(24.dp))
-                        .testTag("social_share_card_preview_canvas")
-
-                ) {
-                    SocialShareCardLiveArtwork(
-                        cardType = selectedCardType,
-                        aspectRatio = selectedAspectRatio,
-                        comic = targetComic,
-                        momentNote = customMomentQuote,
-                        momentTag = customMomentTag,
-                        momentPage = customMomentPage,
-                        profile = profile,
-                        avatarBitmap = loadedAvatarBitmap,
-                        allComics = allComics,
-                        goalPeriodMode = goalPeriodMode,
-                        auraColor = auraColor,
-                        secondaryRingColor = fitnessPalette.exerciseRingColor,
-                        thirdRingColor = fitnessPalette.standRingColor,
-                        starColor = effectiveStarColor
-                    )
-                }
-
-                // Controles Contextuais de Personalização Rápida para o Modelo B (Momento Épico) ou Modelo C (Metas)
-                if (selectedCardType == SocialShareCardType.EPIC_MOMENT) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .inputWellSurface(RoundedCornerShape(20.dp))
-                            .padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    Box(
+                        Modifier.fillMaxWidth().height(48.dp).then(sheet.grabberModifier)
+                            .testTag("social_share_grabber"),
+                        contentAlignment = Alignment.Center
                     ) {
-                        Text(
-                            text = "PERSONALIZAR CITAÇÃO / MOMENTO",
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = 0.6.sp,
-                            color = s.accentColor
+                        Box(Modifier.width(60.dp).height(4.dp).background(scheme.textSecondary.copy(alpha = .60f), RoundedCornerShape(50)))
+                    }
+                    Row(
+                        Modifier.fillMaxWidth().heightIn(min = 54.dp).padding(horizontal = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        LiquidMorphingIconButton(
+                            LucideIcons.X, "Fechar", dismissSheet,
+                            Modifier.size(48.dp).testTag("social_share_close_button"),
+                            size = 36.dp, iconTint = scheme.textPrimary
                         )
+                        Text(
+                            "Compartilhar", Modifier.weight(1f).semantics { heading() },
+                            color = scheme.textPrimary, textAlign = TextAlign.Center,
+                            fontSize = 17.sp, fontWeight = FontWeight.SemiBold
+                        )
+                        Box(Modifier.width(48.dp))
+                    }
 
-                        // Se a HQ possui momentos anotados, permite escolher qual momento exibir no card
-                        if (comicMoments.size > 1) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                comicMoments.forEachIndexed { idx, m ->
-                                    val isSel = idx == selectedMomentIndex
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(999.dp))
-                                            .background(if (isSel) s.accentBg else Color.White.copy(alpha = 0.08f))
-                                            .clickable {
-                                                selectedMomentIndex = idx
-                                                if (m.page > 0) customMomentPage = m.page
-                                                if (m.note.isNotBlank()) customMomentQuote = m.note
-                                            }
-                                            .padding(horizontal = 12.dp, vertical = 6.dp)
-                                    ) {
-                                        Text(
-                                            text = "Pág. ${m.page.takeIf { it > 0 } ?: 1}: ${m.note.take(20)}…",
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = if (isSel) s.accentText else s.textPrimary,
-                                            maxLines = 1,
-                                            softWrap = false
-                                        )
-                                    }
-                                }
-                            }
+                    val scroll = rememberScrollState()
+                    Column(
+                        Modifier.weight(1f, fill = false).fillMaxWidth().testTag("social_share_scroll_content").nestedScroll(pullToDismiss)
+                            .verticalScroll(scroll).padding(horizontal = 18.dp, vertical = 4.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (types.size > 1) {
+                            ShareChoices(types, facts.type, { it.label }) { cardType = it }
                         }
-
-                        // Edição rápida do texto da nota/citação e da página
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                        ShareChoices(SocialShareAspectRatio.entries, aspect, { it.label }) { aspect = it }
+                        if (facts.type == SocialShareCardType.GOAL_SUMMARY) {
+                            ShareChoices(ShareGoalPeriod.entries, period, { it.label }) { period = it }
+                        }
+                        Box(
+                            Modifier.widthIn(max = if (aspect == SocialShareAspectRatio.STORIES_9_16) 300.dp else 360.dp)
+                                .fillMaxWidth(if (aspect == SocialShareAspectRatio.STORIES_9_16) .74f else .90f)
+                                .aspectRatio(aspect.aspectRatio).clip(RoundedCornerShape(20.dp))
+                                .background(scheme.textPrimary.copy(alpha = .08f))
+                                .testTag("social_share_card_preview_canvas"),
+                            contentAlignment = Alignment.Center
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .width(78.dp)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(if (s.isLight) Color.White else Color.Black.copy(alpha = 0.32f))
-                                    .border(0.6.dp, s.textSecondary.copy(alpha = 0.25f), RoundedCornerShape(12.dp))
-                                    .padding(horizontal = 10.dp, vertical = 8.dp)
-                            ) {
-                                BasicTextField(
-                                    value = customMomentPage.toString(),
-                                    onValueChange = { raw ->
-                                        val digits = raw.filter { it.isDigit() }.take(4)
-                                        customMomentPage = digits.toIntOrNull() ?: 1
-                                    },
-                                    singleLine = true,
-                                    textStyle = TextStyle(
-                                        fontFamily = SpaceGroteskTabularFamily,
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = s.textPrimary
-                                    ),
-                                    cursorBrush = SolidColor(s.accentColor),
-                                    modifier = Modifier.fillMaxWidth()
+                            val ready = preview
+                            if (ready != null) {
+                                Image(ready.bitmap.asImageBitmap(), ready.description, Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds)
+                            } else {
+                                Text(
+                                    if (renderFailed) "Não foi possível gerar a prévia." else "Preparando prévia…",
+                                    Modifier.padding(12.dp).semantics { liveRegion = LiveRegionMode.Polite },
+                                    color = scheme.textPrimary, textAlign = TextAlign.Center
                                 )
                             }
-
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(if (s.isLight) Color.White else Color.Black.copy(alpha = 0.32f))
-                                    .border(0.6.dp, s.textSecondary.copy(alpha = 0.25f), RoundedCornerShape(12.dp))
-                                    .padding(horizontal = 12.dp, vertical = 8.dp)
-                            ) {
-                                BasicTextField(
-                                    value = customMomentQuote,
-                                    onValueChange = { customMomentQuote = it },
-                                    maxLines = 2,
-                                    textStyle = TextStyle(
-                                        fontFamily = PlusJakartaSansFamily,
-                                        fontSize = 12.sp,
-                                        color = s.textPrimary
-                                    ),
-                                    cursorBrush = SolidColor(s.accentColor),
-                                    modifier = Modifier.fillMaxWidth()
+                        }
+                        if (preview != null && coverUrl.isNotBlank() && assets?.cover == null) {
+                            Text("Capa indisponível. O cartão usa uma arte padrão.", color = scheme.textSecondary)
+                        }
+                        if (facts.type == SocialShareCardType.EPIC_MOMENT && moments.isNotEmpty()) {
+                            if (moments.size > 1 || reading?.status == ReadingStatus.READING) {
+                                val options: List<ComicMoment?> = if (reading?.status == ReadingStatus.READING) listOf(null) + moments else moments
+                                ShareChoices(options, moment, { value ->
+                                    when {
+                                        value == null -> "Progresso atual"
+                                        value.page > 0 -> "Momento ${moments.indexOf(value) + 1} · pág. ${value.page}"
+                                        else -> "Momento ${moments.indexOf(value) + 1}"
+                                    }
+                                }) { moment = it }
+                            }
+                            editedMoment?.let { editing ->
+                                OutlinedTextField(
+                                    value = editing.page.takeIf { it > 0 }?.toString().orEmpty(),
+                                    onValueChange = { raw ->
+                                        editedMoment = editing.copy(page = raw.filter(Char::isDigit).take(6).toIntOrNull() ?: 0)
+                                    },
+                                    label = { Text("Página do momento") },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                    singleLine = true
+                                )
+                                OutlinedTextField(
+                                    value = editing.note,
+                                    onValueChange = { editedMoment = editing.copy(note = it.take(2000)) },
+                                    label = { Text("Citação do cartão") },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    maxLines = 3
                                 )
                             }
                         }
                     }
-                } else if (selectedCardType == SocialShareCardType.GOAL_SUMMARY) {
-                    AppleSegmentedPicker(
-                        value = goalPeriodMode,
-                        onChange = { goalPeriodMode = it },
-                        options = listOf(
-                            SegmentOption("ANNUAL", "Meta Anual 2026"),
-                            SegmentOption("MONTHLY", "Resumo do Mês")
-                        ),
-                        modifier = Modifier.padding(horizontal = 10.dp)
-                    )
-                }
-
-            // Barra de Ações Inferior: Salvar na Galeria + Compartilhar Card (Folha Nativa do Android)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                // Botão Secundário: Salvar na Galeria (Clear Liquid Glass)
-                LiquidGlassPillButton(
-                    text = "Salvar",
-                    onClick = {
-                        scope.launch {
-                            isExporting = true
-                            val bmp = generateFinalShareBitmap()
-                            val saved = withContext(Dispatchers.IO) {
-                                SocialCardExporter.saveBitmapToDeviceGallery(
-                                    context = context,
-                                    bitmap = bmp,
-                                    displayTitle = targetComic?.displayTitle ?: "Metas_Quadrinheiro"
-                                )
-                            }
-                            isExporting = false
-                            if (saved) {
-                                onShowToast("Card salvo em alta resolução na Galeria!")
-                            } else {
-                                onShowToast("Não foi possível salvar o card na galeria.")
-                            }
-                        }
-                    },
-                    modifier = Modifier.testTag("social_share_save_gallery_button"),
-                    enabled = !isExporting,
-                    leadingIcon = Icons.Default.Download,
-                    horizontalPadding = 16.dp
-                )
-
-                // Botão Principal: Compartilhar (Tinted Liquid Glass estilo iOS 26)
-                LiquidGlassPillButton(
-                    text = if (isExporting) "Renderizando Card HD…" else "Compartilhar",
-                    onClick = {
-                        scope.launch {
-                            isExporting = true
-                            val bmp = generateFinalShareBitmap()
-                            val caption = when (selectedCardType) {
-                                SocialShareCardType.COMPLETED_READING -> {
-                                    val t = targetComic?.displayTitle ?: "Quadrinho"
-                                    "Acabei de concluir \"$t\" no Quadrinheiro! ★ ${String.format(Locale.US, "%.1f", targetComic?.rating?.takeIf { it > 0f } ?: 5.0f)}"
-                                }
-                                SocialShareCardType.EPIC_MOMENT -> {
-                                    val t = targetComic?.displayTitle ?: "Quadrinho"
-                                    "“$customMomentQuote” — $t (Pág. $customMomentPage) via Quadrinheiro"
-                                }
-                                SocialShareCardType.GOAL_SUMMARY -> {
-                                    "Meu ritmo de leitura de quadrinhos em 2026 no Quadrinheiro!"
-                                }
-                            }
-                            val launched = SocialCardExporter.shareBitmapWithAndroidSheet(
-                                context = context,
-                                bitmap = bmp,
-                                shareCaption = caption
-                            )
-                            isExporting = false
-                            if (!launched) {
-                                onShowToast("Card preparado no cache para compartilhamento.")
-                            }
-                        }
-                    },
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("social_share_dispatch_button"),
-                    enabled = !isExporting,
-                    emphasized = true,
-                    loading = isExporting,
-                    leadingIcon = LucideIcons.ShareIos,
-                    horizontalPadding = 20.dp
-                )
-            }
-            }
-        }
-    }
-        }
-    }
-}
-
-/**
- * Arte em tempo real do Card Social no estilo Letterboxd (renderizada com Jetpack Compose e capturada via `GraphicsLayer.record`):
- * - Fundo full-bleed em gradiente vertical atmosférico (tom ardósia/capa no topo -> preto profundo na metade inferior)
- * - Avatar circular do usuário sobreposto exatamente na borda superior central do pôster
- * - Pôster em proporção 2:3 com cantos arredondados e sombra profunda
- * - Título centralizado em branco bold
- * - Fileira de estrelas verdes Letterboxd (#00E054)
- * - Assinatura inferior "────── ON ──────" + "••• Quadrinheiro"
- */
-@Composable
-private fun SocialShareCardLiveArtwork(
-    cardType: SocialShareCardType,
-    aspectRatio: SocialShareAspectRatio,
-    comic: ComicEntry?,
-    momentNote: String,
-    momentTag: String,
-    momentPage: Int,
-    profile: ReaderProfile,
-    avatarBitmap: Bitmap?,
-    allComics: List<ComicEntry>,
-    goalPeriodMode: String,
-    auraColor: Color,
-    secondaryRingColor: Color,
-    thirdRingColor: Color,
-    starColor: Color = if (LocalAppSettings.current.shareStarsMatchTheme) LocalAppleMaterials.current.scheme.accentColor else Color(0xFFFFD60A)
-) {
-    val isStories = aspectRatio == SocialShareAspectRatio.STORIES_9_16
-
-    val topAtmospheric = remember(auraColor) {
-        SocialCardExporter.mixColors(Color(0xFF4A5868), auraColor, 0.36f)
-    }
-    val midAtmospheric = remember(auraColor) {
-        SocialCardExporter.mixColors(Color(0xFF252D36), auraColor, 0.20f)
-    }
-
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color.Black),
-        contentAlignment = Alignment.TopCenter
-    ) {
-        // 1. Gradiente Linear Vertical Puro estilo Letterboxd (Topo atmosférico -> Preto puro #000000 na base)
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            drawRect(
-                brush = Brush.verticalGradient(
-                    colorStops = arrayOf(
-                        0.00f to topAtmospheric,
-                        0.50f to midAtmospheric,
-                        0.86f to Color(0xFF0A0C0F),
-                        1.00f to Color.Black
-                    )
-                )
-            )
-        }
-
-        // 2. Conteúdo escalado proporcionalmente à grade 1080x1920 / 1080x1080 do Letterboxd
-        BoxWithConstraints(
-            modifier = Modifier.fillMaxSize(),
-            contentAlignment = Alignment.TopCenter
-        ) {
-            val u = maxWidth / 1080f
-
-            when (cardType) {
-                SocialShareCardType.COMPLETED_READING -> {
-                    CompletedReadingCardContent(
-                        comic = comic,
-                        profile = profile,
-                        avatarBitmap = avatarBitmap,
-                        isStories = isStories,
-                        auraColor = auraColor,
-                        starColor = starColor,
-                        u = u
-                    )
-                }
-
-                SocialShareCardType.EPIC_MOMENT -> {
-                    EpicMomentCardContent(
-                        comic = comic,
-                        profile = profile,
-                        avatarBitmap = avatarBitmap,
-                        momentNote = momentNote,
-                        momentTag = momentTag,
-                        momentPage = momentPage,
-                        isStories = isStories,
-                        auraColor = auraColor,
-                        starColor = starColor,
-                        u = u
-                    )
-                }
-
-                SocialShareCardType.GOAL_SUMMARY -> {
-                    GoalSummaryCardContent(
-                        comics = allComics,
-                        profile = profile,
-                        avatarBitmap = avatarBitmap,
-                        goalPeriodMode = goalPeriodMode,
-                        isStories = isStories,
-                        moveColor = auraColor,
-                        exerciseColor = secondaryRingColor,
-                        standColor = thirdRingColor,
-                        starColor = starColor,
-                        u = u
-                    )
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        val enabled = preview != null && !closing && !isExporting
+                        OutlinedButton(
+                            { export(save = true) }, Modifier.weight(1f).heightIn(min = 48.dp).testTag("social_share_save_gallery_button"),
+                            enabled = enabled
+                        ) { Text(if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) "Salvar na galeria" else "Salvar imagem", textAlign = TextAlign.Center) }
+                        Button(
+                            { export(save = false) }, Modifier.weight(1f).heightIn(min = 48.dp).testTag("social_share_dispatch_button"),
+                            enabled = enabled
+                        ) { Text(if (isExporting) "Preparando…" else "Compartilhar", textAlign = TextAlign.Center) }
+                    }
                 }
             }
         }
     }
 }
 
-/**
- * MODELO A: Card "Leitura Concluída" (100% idêntico ao Letterboxd Stories / Feed na escala `u = maxWidth / 1080f`)
- */
 @Composable
-private fun CompletedReadingCardContent(
-    comic: ComicEntry?,
-    profile: ReaderProfile,
-    avatarBitmap: Bitmap?,
-    isStories: Boolean,
-    auraColor: Color,
-    starColor: Color,
-    u: androidx.compose.ui.unit.Dp
-) {
-    val title = comic?.displayTitle?.ifBlank { "Batman: Ano Um" } ?: "Batman: Ano Um"
-    val authors = comic?.authors?.ifBlank { "Frank Miller & David Mazzucchelli" } ?: "Frank Miller & David Mazzucchelli"
-    val publisher = comic?.publisher?.ifBlank { "DC Comics" } ?: "DC Comics"
-    val releaseYear = comic?.releaseYear?.takeIf { it > 0 } ?: 2026
-    val rating = comic?.rating?.takeIf { it > 0f } ?: 5.0f
-
-    // Medidas exatas do Letterboxd na grade 1080x1920:
-    // - Pôster: 708 x 1062, top = 316, cornerRadius = 22
-    // - Avatar: diâmetro = 121 (radius = 60.5), centro em coverTop - 28 (~73% acima da capa, ~27% sobreposto), sem contorno
-    val coverW = u * (if (isStories) 708f else 392f)
-    val coverH = coverW * 1.5f
-    val coverTop = u * (if (isStories) 316f else 110f)
-    val cornerRadius = u * (if (isStories) 22f else 14f)
-    val avatarDiameter = u * (if (isStories) 121f else 76f)
-    val avatarTopOffset = u * (if (isStories) (60.5f + 28f) else (38f + 18f))
-
-    Column(
-        modifier = Modifier.fillMaxSize(),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Spacer(modifier = Modifier.height(coverTop))
-
-        // Pôster 2:3 com cantos arredondados de 22f, sombra difusa natural e foto de perfil sobreposta no topo
-        Box(
-            contentAlignment = Alignment.TopCenter
-        ) {
-            Box(
-                modifier = Modifier
-                    .width(coverW)
-                    .height(coverH)
-                    .shadow(
-                        elevation = u * 28f,
-                        shape = RoundedCornerShape(cornerRadius),
-                        ambientColor = Color.Black.copy(alpha = 0.65f),
-                        spotColor = Color.Black.copy(alpha = 0.65f)
-                    )
-                    .clip(RoundedCornerShape(cornerRadius))
-            ) {
-                BookCover(
-                    src = comic?.coverUrl.orEmpty(),
-                    title = title,
-                    authors = authors,
-                    publisher = publisher,
-                    year = releaseYear,
-                    spine3d = false,
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
-
-            // Avatar circular do usuário sobreposto na borda superior central da capa (SEM borda/contorno)
-            LetterboxdOverlappingAvatar(
-                profile = profile,
-                avatarBitmap = avatarBitmap,
-                accentColor = auraColor,
-                sizeDp = avatarDiameter,
-                modifier = Modifier
-                    .offset(y = -avatarTopOffset)
-                    .zIndex(2f)
-            )
-        }
-
-        // Espaço entre a base da capa e o título (74f cap-top em 1080p)
-        Spacer(modifier = Modifier.height(u * (if (isStories) 66f else 36f)))
-
-        // Título em branco ExtraBold/Black marcante com espaçamento de linha coeso
-        val titleSp = (u.value * (if (isStories) 56f else 38f)).sp
-        val titleLineHeightSp = (u.value * (if (isStories) 60f else 41f)).sp
-        Text(
-            text = title,
-            fontSize = titleSp,
-            lineHeight = titleLineHeightSp,
-            fontFamily = SfProDisplayFontFamily,
-            fontWeight = FontWeight.Black,
-            letterSpacing = (-0.4).sp,
-            color = Color.White,
-            textAlign = TextAlign.Center,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.width(u * 940f)
-        )
-
-        // Espaço entre o título e a fileira de estrelas (62f em 1080p)
-        Spacer(modifier = Modifier.height(u * (if (isStories) 58f else 34f)))
-
-        // Estrelas com a cor configurada pelo usuário (diâmetro 29f e largura total 158f em 1080p)
-        LetterboxdStarRow(
-            rating = rating,
-            starColor = starColor,
-            starSize = u * (if (isStories) 29f else 21f),
-            starGap = u * (if (isStories) 3.25f else 3f)
-        )
-
-        // Espaço entre as estrelas e a linha "────── ON ──────" (62f em 1080p)
-        Spacer(modifier = Modifier.height(u * (if (isStories) 58f else 34f)))
-
-        // Assinatura "────── ON ──────" + Marca Quadrinheiro (mesma largura total, sem fundo quadrado)
-        LetterboxdBrandLockup(
-            isStories = isStories,
-            u = u
-        )
-    }
+private fun <T> ShareChoices(options: List<T>, selected: T, label: (T) -> String, onChange: (T) -> Unit) {
+    com.example.ui.screens.AdaptiveSectionPicker(
+        labels = options.map(label),
+        selected = options.indexOf(selected).coerceAtLeast(0),
+        onSelect = { onChange(options[it]) },
+        pickerLabel = "Opções de compartilhamento",
+        inlineWhenNarrow = true
+    )
 }
 
-/**
- * MODELO B: Card "Momento" (Com estética e proporções Letterboxd)
- */
-@Composable
-private fun EpicMomentCardContent(
-    comic: ComicEntry?,
-    profile: ReaderProfile,
-    avatarBitmap: Bitmap?,
-    momentNote: String,
-    momentTag: String,
-    momentPage: Int,
-    isStories: Boolean,
-    auraColor: Color,
-    starColor: Color,
-    u: androidx.compose.ui.unit.Dp
-) {
-    val title = comic?.displayTitle?.ifBlank { "Watchmen: Edição Definitiva" } ?: "Watchmen: Edição Definitiva"
-    val authors = comic?.authors?.ifBlank { "Alan Moore & Dave Gibbons" } ?: "Alan Moore & Dave Gibbons"
-    val publisher = comic?.publisher?.ifBlank { "DC / Vertigo" } ?: "DC / Vertigo"
-    val releaseYear = comic?.releaseYear?.takeIf { it > 0 } ?: 2026
-    val rating = comic?.rating?.takeIf { it > 0f } ?: 5.0f
-
-    val coverH = u * (if (isStories) 690f else 340f)
-    val coverW = coverH * (2f / 3f)
-    val coverTop = u * (if (isStories) 280f else 105f)
-    val cornerRadius = u * (if (isStories) 22f else 14f)
-    val avatarDiameter = u * (if (isStories) 108f else 68f)
-    val avatarTopOffset = u * (if (isStories) (54f + 25f) else (34f + 16f))
-
-    Column(
-        modifier = Modifier.fillMaxSize(),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Spacer(modifier = Modifier.height(coverTop))
-
-        // Capa com avatar sobreposto na borda superior (sem borda)
-        Box(contentAlignment = Alignment.TopCenter) {
-            Box(
-                modifier = Modifier
-                    .width(coverW)
-                    .height(coverH)
-                    .shadow(
-                        elevation = u * 24f,
-                        shape = RoundedCornerShape(cornerRadius),
-                        ambientColor = Color.Black.copy(alpha = 0.65f),
-                        spotColor = Color.Black.copy(alpha = 0.65f)
-                    )
-                    .clip(RoundedCornerShape(cornerRadius))
-            ) {
-                BookCover(
-                    src = comic?.coverUrl.orEmpty(),
-                    title = title,
-                    authors = authors,
-                    publisher = publisher,
-                    year = releaseYear,
-                    spine3d = false,
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
-
-            LetterboxdOverlappingAvatar(
-                profile = profile,
-                avatarBitmap = avatarBitmap,
-                accentColor = auraColor,
-                sizeDp = avatarDiameter,
-                modifier = Modifier
-                    .offset(y = -avatarTopOffset)
-                    .zIndex(2f)
-            )
-        }
-
-        Spacer(modifier = Modifier.height(u * (if (isStories) 50f else 26f)))
-
-        // Citação entre aspas elegantes
-        Text(
-            text = "“${momentNote.trim()}”",
-            fontSize = (u.value * (if (isStories) 40f else 26f)).sp,
-            lineHeight = (u.value * (if (isStories) 50f else 34f)).sp,
-            fontStyle = FontStyle.Italic,
-            fontWeight = FontWeight.Medium,
-            color = Color.White.copy(alpha = 0.94f),
-            textAlign = TextAlign.Center,
-            maxLines = if (isStories) 4 else 3,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.width(u * 900f)
-        )
-
-        Spacer(modifier = Modifier.height(u * (if (isStories) 42f else 24f)))
-
-        Text(
-            text = title,
-            fontSize = (u.value * (if (isStories) 48f else 32f)).sp,
-            fontFamily = SfProDisplayFontFamily,
-            fontWeight = FontWeight.Black,
-            letterSpacing = (-0.4).sp,
-            color = Color.White,
-            textAlign = TextAlign.Center,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.width(u * 920f)
-        )
-
-        Spacer(modifier = Modifier.height(u * 10f))
-
-        Text(
-            text = if (momentPage > 0) "Pág. $momentPage" else "Momento",
-            fontSize = (u.value * (if (isStories) 26f else 19f)).sp,
-            fontFamily = SpaceGroteskTabularFamily,
-            fontWeight = FontWeight.Bold,
-            color = Color.White.copy(alpha = 0.68f),
-            textAlign = TextAlign.Center,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-
-        Spacer(modifier = Modifier.height(u * (if (isStories) 38f else 24f)))
-
-        LetterboxdStarRow(
-            rating = rating,
-            starColor = starColor,
-            starSize = u * (if (isStories) 29f else 21f),
-            starGap = u * (if (isStories) 3.25f else 3f)
-        )
-
-        Spacer(modifier = Modifier.height(u * (if (isStories) 52f else 30f)))
-
-        LetterboxdBrandLockup(
-            isStories = isStories,
-            u = u
-        )
-    }
-}
-
-/**
- * MODELO C: Card "Resumo da Meta Anual / Mensal" (Com estética e proporções Letterboxd)
- */
-@Composable
-private fun GoalSummaryCardContent(
-    comics: List<ComicEntry>,
-    profile: ReaderProfile,
-    avatarBitmap: Bitmap?,
-    goalPeriodMode: String,
-    isStories: Boolean,
-    moveColor: Color,
-    exerciseColor: Color,
-    standColor: Color,
-    starColor: Color,
-    u: androidx.compose.ui.unit.Dp
-) {
-    val stats = remember(comics, profile, moveColor, exerciseColor) {
-        computeReadingStatistics(
-            comics = comics,
-            profile = profile,
-            accentColor = moveColor,
-            secondaryColor = exerciseColor
-        )
-    }
-    val isMonthly = goalPeriodMode == "MONTHLY"
-    val outerProgress = if (isMonthly) {
-        val mGoal = (stats.yearlyGoal / 12f).coerceAtLeast(1f)
-        (stats.currentMonthComics.toFloat() / mGoal).coerceIn(0f, 1f)
-    } else {
-        (stats.readComicsCount.toFloat() / stats.yearlyGoal.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
-    }
-    val innerProgress = (stats.dailyPagesPace.toFloat() / stats.dailyPagesGoal.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
-    val thirdProgress = (stats.activeMonthsCount.toFloat() / 12f).coerceIn(0f, 1f)
-    val pct = (outerProgress * 100f).roundToInt().coerceIn(0, 999)
-    val pagesInPeriod = if (isMonthly) stats.currentMonthPages else stats.totalPagesRead
-
-    val avatarDiameter = u * (if (isStories) 112f else 72f)
-    val ringDiameter = u * (if (isStories) 560f else 340f)
-
-    Column(
-        modifier = Modifier.fillMaxSize(),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Spacer(modifier = Modifier.height(u * (if (isStories) 268f else 98f)))
-
-        LetterboxdOverlappingAvatar(
-            profile = profile,
-            avatarBitmap = avatarBitmap,
-            accentColor = moveColor,
-            sizeDp = avatarDiameter
-        )
-
-        Spacer(modifier = Modifier.height(u * (if (isStories) 38f else 22f)))
-
-        // Anéis de Atividade em Alta Definição (Sem contorno preto)
-        AppleActivityRingsGauge(
-            outerProgress = outerProgress,
-            innerProgress = innerProgress,
-            thirdProgress = thirdProgress,
-            centerLabel = "$pct%",
-            sizeDp = ringDiameter,
-            outerColor = moveColor,
-            innerColor = exerciseColor,
-            thirdColor = standColor,
-            showCenterLabel = true
-        )
-
-        Spacer(modifier = Modifier.height(u * (if (isStories) 64f else 36f)))
-
-        Text(
-            text = "$pagesInPeriod páginas lidas",
-            fontSize = (u.value * (if (isStories) 54f else 36f)).sp,
-            fontFamily = SfProDisplayFontFamily,
-            fontWeight = FontWeight.Black,
-            letterSpacing = (-0.4).sp,
-            color = Color.White,
-            maxLines = 1,
-            softWrap = false
-        )
-
-        Spacer(modifier = Modifier.height(u * (if (isStories) 14f else 10f)))
-
-        Text(
-            text = if (isMonthly) {
-                "${stats.currentMonthComics} quadrinhos em ${stats.currentMonthName}"
+private suspend fun loadShareBitmap(context: Context, url: String, width: Int, height: Int): Bitmap? {
+    if (url.isBlank()) return null
+    return try {
+        withContext(Dispatchers.IO) {
+            if (url.startsWith("data:image")) {
+                val encoded = url.substringAfter("base64,", "")
+                if (encoded.length > 8 * 1024 * 1024) return@withContext null
+                val bytes = Base64.decode(encoded, Base64.DEFAULT)
+                val dimensions = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, dimensions)
+                val options = BitmapFactory.Options().apply {
+                    inSampleSize = maxOf(dimensions.outWidth / width, dimensions.outHeight / height, 1)
+                }
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
             } else {
-                "${stats.readComicsCount} de ${stats.yearlyGoal} quadrinhos no ano"
-            },
-            fontSize = (u.value * (if (isStories) 30f else 22f)).sp,
-            fontWeight = FontWeight.Bold,
-            color = Color.White.copy(alpha = 0.76f),
-            textAlign = TextAlign.Center,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-
-        Spacer(modifier = Modifier.height(u * (if (isStories) 44f else 26f)))
-
-        LetterboxdStarRow(
-            rating = 5.0f,
-            starColor = starColor,
-            starSize = u * (if (isStories) 29f else 21f),
-            starGap = u * (if (isStories) 3.25f else 3f)
-        )
-
-        Spacer(modifier = Modifier.height(u * (if (isStories) 58f else 32f)))
-
-        LetterboxdBrandLockup(
-            isStories = isStories,
-            u = u
-        )
-    }
-}
-
-/**
- * Avatar circular sobreposto no topo central da capa (estilo Letterboxd Stories - SEM BORDA).
- */
-@Composable
-private fun LetterboxdOverlappingAvatar(
-    profile: ReaderProfile,
-    avatarBitmap: Bitmap?,
-    accentColor: Color,
-    sizeDp: androidx.compose.ui.unit.Dp,
-    modifier: Modifier = Modifier
-) {
-    val preset = remember(profile.avatarPreset) { AppleAvatarPreset.fromId(profile.avatarPreset) }
-    val startColor = if (preset == AppleAvatarPreset.THEME) accentColor else preset.startColor
-    val endColor = if (preset == AppleAvatarPreset.THEME) {
-        SocialCardExporter.mixColors(accentColor, Color(0xFF1E293B), 0.45f)
-    } else {
-        preset.endColor
-    }
-    val initial = remember(profile.name) {
-        (profile.name.trim().firstOrNull()?.uppercaseChar() ?: 'F').toString()
-    }
-
-    Box(
-        modifier = modifier
-            .size(sizeDp)
-            .shadow(4.dp, CircleShape, spotColor = Color.Black.copy(alpha = 0.48f))
-            .clip(CircleShape)
-            .background(
-                Brush.linearGradient(
-                    colors = listOf(startColor, endColor)
-                )
-            ),
-        contentAlignment = Alignment.Center
-    ) {
-        if (avatarBitmap != null && !avatarBitmap.isRecycled) {
-            Image(
-                bitmap = avatarBitmap.asImageBitmap(),
-                contentDescription = profile.name,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
-            )
-        } else {
-            Text(
-                text = initial,
-                fontSize = (sizeDp.value * 0.44f).sp,
-                fontFamily = SfProDisplayFontFamily,
-                fontWeight = FontWeight.Bold,
-                color = Color.White
-            )
-        }
-    }
-}
-
-/**
- * Fileira de estrelas desenhadas em vetor na cor configurada pelo usuário.
- */
-@Composable
-private fun LetterboxdStarRow(
-    rating: Float,
-    starColor: Color,
-    starSize: androidx.compose.ui.unit.Dp,
-    starGap: androidx.compose.ui.unit.Dp
-) {
-    val effective = if (rating <= 0f) 5.0f else rating.coerceIn(0.5f, 5.0f)
-    val fullStars = effective.toInt().coerceIn(0, 5)
-    val hasHalf = (effective - fullStars) >= 0.45f && fullStars < 5
-    val count = (fullStars + (if (hasHalf) 1 else 0)).coerceIn(1, 5)
-
-    Row(
-        horizontalArrangement = Arrangement.spacedBy(starGap),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        for (i in 0 until count) {
-            val isHalfStar = hasHalf && i == count - 1 && i >= fullStars
-            Canvas(modifier = Modifier.size(starSize)) {
-                val cx = size.width / 2f
-                val cy = size.height / 2f
-                val outerR = size.minDimension / 2f
-                val innerR = outerR * 0.42f
-                val path = androidx.compose.ui.graphics.Path()
-                val startAngle = -Math.PI / 2.0
-                val step = Math.PI / 5.0
-                for (pt in 0 until 10) {
-                    val r = if (pt % 2 == 0) outerR else innerR
-                    val angle = startAngle + pt * step
-                    val x = (cx + cos(angle) * r).toFloat()
-                    val y = (cy + sin(angle) * r).toFloat()
-                    if (pt == 0) path.moveTo(x, y) else path.lineTo(x, y)
-                }
-                path.close()
-
-                if (isHalfStar) {
-                    drawContext.canvas.save()
-                    drawContext.canvas.clipRect(0f, 0f, cx, size.height)
-                    drawPath(path = path, color = starColor)
-                    drawContext.canvas.restore()
-                } else {
-                    drawPath(path = path, color = starColor)
-                }
+                val request = ImageRequest.Builder(context).data(url).size(width, height).allowHardware(false).build()
+                (Coil.imageLoader(context).execute(request).drawable as? BitmapDrawable)?.bitmap
             }
         }
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        null
     }
 }
-
-/**
- * Assinatura inferior idêntica ao Letterboxd:
- * - Linha 1: `────── ON ──────` (com a mesma largura total da Linha 2)
- * - Linha 2: Marca Quadrinheiro (sem fundo quadrado) + `Quadrinheiro`
- */
-@Composable
-private fun LetterboxdBrandLockup(
-    isStories: Boolean,
-    u: androidx.compose.ui.unit.Dp
-) {
-    val logoSize = u * (if (isStories) 38f else 26f)
-    val logoGap = u * (if (isStories) 12f else 8f)
-    val brandFontSize = (u.value * (if (isStories) 44f else 30f)).sp
-    val onFontSize = (u.value * (if (isStories) 24f else 17f)).sp
-    val lineStroke = u * (if (isStories) 2.4f else 1.8f)
-
-    Column(
-        modifier = Modifier.width(IntrinsicSize.Max),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(u * (if (isStories) 14f else 10f))
-    ) {
-        // Linha 1: ────── ON ────── (estende-se exatamente da borda esquerda à borda direita da assinatura abaixo)
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(u * (if (isStories) 14f else 10f))
-        ) {
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .height(lineStroke)
-                    .background(Color.White.copy(alpha = 0.45f))
-            )
-            Text(
-                text = "ON",
-                fontSize = onFontSize,
-                fontFamily = SfProDisplayFontFamily,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = (u.value * 2f).sp,
-                color = Color.White.copy(alpha = 0.65f),
-                maxLines = 1,
-                softWrap = false
-            )
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .height(lineStroke)
-                    .background(Color.White.copy(alpha = 0.45f))
-            )
-        }
-
-        // Linha 2: Logo da marca (sem caixa ou fundo quadrado) + Quadrinheiro
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(logoGap)
-        ) {
-            QuadrinheiroLogo(
-                variant = QuadrinheiroLogoVariant.Primary,
-                modifier = Modifier
-                    .size(logoSize)
-                    .offset(y = u * (if (isStories) 2.5f else 1.8f))
-            )
-
-            QuadrinheiroBrandText(
-                text = "Quadrinheiro",
-                fontSize = brandFontSize,
-                color = Color.White
-            )
-        }
-    }
-}
-

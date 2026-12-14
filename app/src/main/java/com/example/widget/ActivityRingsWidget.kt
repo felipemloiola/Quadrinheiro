@@ -45,6 +45,7 @@ import kotlin.math.roundToInt
 private data class ActivityRingsSnapshot(
     val ownerUid: String?,
     val ringsBitmap: Bitmap,
+    val year: Int,
     val readComicsCount: Int,
     val yearlyGoal: Int,
     val dailyPagesPace: Int,
@@ -87,7 +88,7 @@ class ActivityRingsWidget : GlanceAppWidget() {
                             secondaryColor = palette.innerRingColor
                         )
 
-                        val outerRatio = (stats.readComicsCount.toFloat() / stats.yearlyGoal.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
+                        val outerRatio = (stats.comicsReadThisYear.toFloat() / stats.yearlyGoal.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
                         val innerRatio = (stats.dailyPagesPace.toFloat() / stats.dailyPagesGoal.coerceAtLeast(5).toFloat()).coerceIn(0f, 1f)
                         val centerPct = (outerRatio * 100f).roundToInt().coerceIn(0, 999)
 
@@ -102,7 +103,8 @@ class ActivityRingsWidget : GlanceAppWidget() {
                         ActivityRingsSnapshot(
                             ownerUid = sessionSnapshot.ownerUid,
                             ringsBitmap = ringsBitmap,
-                            readComicsCount = stats.readComicsCount,
+                            year = stats.year,
+                            readComicsCount = stats.comicsReadThisYear,
                             yearlyGoal = stats.yearlyGoal,
                             dailyPagesPace = stats.dailyPagesPace,
                             dailyPagesGoal = stats.dailyPagesGoal,
@@ -115,6 +117,7 @@ class ActivityRingsWidget : GlanceAppWidget() {
                         ActivityRingsWidgetContent(
                             context = appCtx,
                             ringsBitmap = snapshot.ringsBitmap,
+                            year = snapshot.year,
                             readComicsCount = snapshot.readComicsCount,
                             yearlyGoal = snapshot.yearlyGoal,
                             dailyPagesPace = snapshot.dailyPagesPace,
@@ -132,6 +135,7 @@ class ActivityRingsWidget : GlanceAppWidget() {
 private fun ActivityRingsWidgetContent(
     context: Context,
     ringsBitmap: Bitmap,
+    year: Int,
     readComicsCount: Int,
     yearlyGoal: Int,
     dailyPagesPace: Int,
@@ -154,7 +158,7 @@ private fun ActivityRingsWidgetContent(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "METAS 2026",
+                text = "METAS $year",
                 style = TextStyle(
                     color = ColorProvider(palette.outerRingColor),
                     fontSize = 10.sp,
@@ -214,7 +218,7 @@ private fun ActivityRingsWidgetContent(
                 )
                 Spacer(modifier = GlanceModifier.width(4.dp))
                 Text(
-                    text = "págs/dia",
+                    text = "págs/dia (est.)",
                     style = TextStyle(
                         color = ColorProvider(com.example.R.color.widget_text_secondary),
                         fontSize = 10.sp,

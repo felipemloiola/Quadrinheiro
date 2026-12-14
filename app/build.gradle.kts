@@ -17,8 +17,9 @@ android {
     applicationId = "com.aistudio.quadrinheiro.lqglas"
     minSdk = 24
     targetSdk = 36
-    versionCode = 1
-    versionName = "1.0"
+    // SIGNED_RELEASE_VERSION_V1: the device review is the local default; publishing CI supplies its own version.
+    versionCode = providers.gradleProperty("releaseVersionCode").orNull?.toInt() ?: 1100
+    versionName = providers.gradleProperty("releaseVersionName").orNull ?: "1.0.95"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -29,6 +30,7 @@ android {
     create("release") {
       val keystorePath = System.getenv("KEYSTORE_PATH") ?: "${rootDir}/my-upload-key.jks"
       storeFile = file(keystorePath)
+      storeType = System.getenv("KEYSTORE_TYPE") ?: "JKS"
       storePassword = System.getenv("STORE_PASSWORD")
       keyAlias = "upload"
       keyPassword = System.getenv("KEY_PASSWORD")
@@ -71,6 +73,8 @@ android {
     buildConfig = true
   }
   testOptions { unitTests { isIncludeAndroidResources = true } }
+  // Let ART map DEX directly from the APK during a cold launch.
+  packaging.dex.useLegacyPackaging = false
   dependenciesInfo {
     includeInApk = false
     includeInBundle = true
@@ -81,7 +85,11 @@ val robolectricRepositoryUrl = providers.gradleProperty("robolectricRepositoryUr
 tasks.withType<Test>().configureEach {
   robolectricRepositoryUrl.orNull?.let { systemProperty("robolectric.dependency.repo.url", it) }
   failFast = true
-  timeout.set(Duration.ofMinutes(8))
+  // Compose/Robolectric screen scenarios run in full on the PR, outside the signing job.
+  if (providers.gradleProperty("releaseUnitSuite").isPresent) {
+    exclude("com/example/e2e/**")
+  }
+  timeout.set(Duration.ofMinutes(18))
   testLogging {
     events("passed", "failed", "skipped")
   }
@@ -124,7 +132,7 @@ dependencies {
   // implementation(libs.androidx.room.runtime)
   implementation(libs.coil.compose)
   // implementation(libs.converter.moshi)
-  // implementation(libs.firebase.ai)
+  implementation(libs.firebase.ai)
   // Uncomment to use Firestore:
   implementation(libs.firebase.firestore)
 

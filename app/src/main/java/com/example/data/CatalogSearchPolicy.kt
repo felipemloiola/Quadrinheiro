@@ -51,6 +51,9 @@ internal object CatalogSearchPolicy {
         "dark victory" to listOf("Batman: Dark Victory", "Batman: Vitória Sombria"),
         "asilo arkham" to listOf("Asilo Arkham", "Arkham Asylum"),
         "arkham asylum" to listOf("Arkham Asylum", "Asilo Arkham"),
+        "batman absoluto" to listOf("Batman Absoluto", "Absolute Batman"),
+        "absolute batman" to listOf("Absolute Batman", "Batman Absoluto"),
+        "batman absolute" to listOf("Absolute Batman", "Batman Absoluto"),
         "monstro do pantano" to listOf("Monstro do Pântano", "Swamp Thing", "A Saga do Monstro do Pântano"),
         "swamp thing" to listOf("Swamp Thing", "Monstro do Pântano", "A Saga do Monstro do Pântano"),
         "mulher maravilha" to listOf("Mulher-Maravilha", "Wonder Woman"),
@@ -344,13 +347,15 @@ internal object CatalogSearchPolicy {
         return result
     }
 
-    fun ranked(items: List<ComicEntry>, queries: List<String>, language: String = "ALL"): List<ComicEntry> {
+    fun ranked(
+        items: List<ComicEntry>, queries: List<String>, language: String = "ALL", groupWorks: Boolean = true
+    ): List<ComicEntry> {
         val expanded = queries.flatMap { searchTerms(it) }.map(::normalize).filter(String::isNotBlank).distinct()
         val primaryTerms = queries.map(::normalize).filter(String::isNotBlank)
         val words = expanded.flatMap { it.split(' ') }.filter { it.length >= 3 }.distinct()
-        val deduplicated = deduplicateByCanonicalWork(items, language)
+        val deduplicated = if (groupWorks) deduplicateByCanonicalWork(items, language) else unique(items)
         val withPagesCount = deduplicated.count { it.pageCount > 0 }
-        val filtered = if (withPagesCount >= 4) {
+        val filtered = if (groupWorks && withPagesCount >= 4) {
             deduplicated.filter { it.pageCount > 0 || it.authors.isNotBlank() || !it.isOnlineResult }
         } else {
             deduplicated
@@ -386,8 +391,9 @@ internal object CatalogSearchPolicy {
         rawQuery: String,
         language: String,
         excludedIds: Set<String> = emptySet(),
-        limit: Int = 80
-    ): List<ComicEntry> = filterAndRankForQueryInternal(candidates, rawQuery, language, excludedIds, limit)
+        limit: Int = 80,
+        groupWorks: Boolean = true
+    ): List<ComicEntry> = filterAndRankForQueryInternal(candidates, rawQuery, language, excludedIds, limit, groupWorks)
 
     fun filterAndRankForQuery(
         candidates: List<ComicEntry>,
@@ -401,11 +407,14 @@ internal object CatalogSearchPolicy {
         rawQuery: String,
         language: String,
         excludedIds: Set<String> = emptySet(),
-        limit: Int = 80
+        limit: Int = 80,
+        groupWorks: Boolean = true
     ): List<ComicEntry> {
+        fun distinctResults(entries: List<ComicEntry>) =
+            if (groupWorks) deduplicateByCanonicalWork(entries, language) else unique(entries)
         val cleanQuery = rawQuery.trim()
         if (cleanQuery.isEmpty()) {
-            return deduplicateByCanonicalWork(candidates.filter { it.id !in excludedIds }, language).take(limit)
+            return distinctResults(candidates.filter { it.id !in excludedIds }).take(limit)
         }
         val q = normalize(cleanQuery)
         if (q.isEmpty()) return emptyList()
@@ -415,7 +424,7 @@ internal object CatalogSearchPolicy {
             .distinct()
         val queryTokens = q.split(' ').filter { it.isNotBlank() }
 
-        val deduplicated = deduplicateByCanonicalWork(candidates, language)
+        val deduplicated = distinctResults(candidates)
         val scored = mutableListOf<Pair<ComicEntry, Int>>()
         for (c in deduplicated) {
             if (c.id in excludedIds) continue

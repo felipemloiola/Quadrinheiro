@@ -31,7 +31,11 @@ class CommunityRuleTest : FirestoreEmulatorTestBase() {
         denied { post.update(mapOf("body" to "Adulterado", "updatedAt" to FieldValue.serverTimestamp())).await() }
         denied { db.collection("users").document(alice).get(Source.SERVER).await() }
         val comment = repo.comment(bob, id, ReaderProfile(name = "Bob"), "Gostei da indicação")
-        assertEquals("Bob", comment.get(Source.SERVER).await().getString("author"))
+        val published = comment.get(Source.SERVER).await()
+        val retried = repo.comment(bob, id, ReaderProfile(name = "Bob"), "Gostei da indicação", comment.id)
+        assertEquals(comment.id, retried.id)
+        assertEquals("Bob", published.getString("author"))
+        assertEquals(published.getTimestamp("createdAt"), retried.get(Source.SERVER).await().getTimestamp("createdAt"))
         assertEquals(comment.id, repo.comments(id).items.single().id)
         denied { post.collection("comments").add(mapOf("ownerId" to alice, "author" to "Alice", "body" to "Falso", "createdAt" to FieldValue.serverTimestamp())).await() }
         auth.signOut()

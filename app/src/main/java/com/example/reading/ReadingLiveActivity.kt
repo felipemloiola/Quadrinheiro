@@ -72,6 +72,10 @@ object ReadingLiveActivity {
 
     private suspend fun activate(context: Context, snapshot: SafeStorage.WidgetSessionSnapshot, comic: ComicEntry) {
         val owner = snapshot.ownerUid ?: return
+        if (!canShowReadingNotifications(context)) {
+            stop(context)
+            return
+        }
         val revision = synchronized(publicationLock) {
             if (currentOwner(context) != owner) return
             preferences(context).edit().putString("owner", owner).putString("comic", comic.id).apply()
@@ -85,7 +89,6 @@ object ReadingLiveActivity {
         if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
         val owner = snapshot.ownerUid ?: return
         val palette = WidgetVisualRenderer.resolvePaletteForThemeId(snapshot.state.settings.themeId)
-        val cover = WidgetVisualRenderer.loadOrRenderCoverBitmap(context, comic, palette, 120, 180)
         if (revision != generation.get() || preferences(context).getString("owner", null) != owner || currentOwner(context) != owner) return
         val manager = context.getSystemService(NotificationManager::class.java)
         if (Build.VERSION.SDK_INT >= 26) manager.createNotificationChannel(NotificationChannel(CHANNEL, "Sessão de leitura", NotificationManager.IMPORTANCE_LOW).apply {
@@ -93,33 +96,46 @@ object ReadingLiveActivity {
             lockscreenVisibility = Notification.VISIBILITY_PUBLIC; setShowBadge(false)
         })
         val open = PendingIntent.getActivity(context, ID, QuadrinheiroWidgetIntents.buildOpenReadingComicIntent(context, comic.id), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-        val total = comic.pageCount.coerceAtLeast(1)
-        val page = comic.currentPage.coerceIn(0, total)
-        val percentage = page * 100 / total
+        val total = comic.pageCount.coerceAtLeast(0)
+        val page = if (total > 0) comic.currentPage.coerceIn(0, total) else comic.currentPage.coerceAtLeast(0)
+        val percentage = if (total > 0) (page.toLong() * 100 / total).toInt() else null
+        val progressText = readingProgressText(comic)
         val builder = NotificationCompat.Builder(context, CHANNEL)
-            .setSmallIcon(R.drawable.ic_reading_notification).setLargeIcon(cover)
-            .setContentTitle(comic.displayTitle).setContentText("Pág. $page de $total · $percentage%")
+            .setSmallIcon(R.drawable.ic_reading_notification)
+            .setContentTitle(comic.displayTitle).setContentText(progressText)
             .setSubText("Lendo agora").setContentIntent(open)
-            .setProgress(total, page, false).setOngoing(true).setOnlyAlertOnce(true).setShowWhen(false)
+            .setProgress(total, page, total == 0).setOngoing(true).setOnlyAlertOnce(true).setShowWhen(false)
             .setCategory(NotificationCompat.CATEGORY_PROGRESS).setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setColor(palette.outerRingColor.toArgb()).setRequestPromotedOngoing(true)
-            .setShortCriticalText("$percentage%")
+            .setShortCriticalText(percentage?.let { "$it%" } ?: "Lendo")
             .addAction(0, "− 1 pág.", action(context, owner, comic.id, -1))
             .addAction(0, "+ 1 pág.", action(context, owner, comic.id, 1))
             .addAction(0, "Encerrar", action(context, owner, comic.id, 0))
             .setDeleteIntent(action(context, owner, comic.id, 0))
-        if (Build.VERSION.SDK_INT >= 36) builder.setStyle(NotificationCompat.ProgressStyle()
+        val style = if (Build.VERSION.SDK_INT >= 36 && total > 0) NotificationCompat.ProgressStyle()
             .setProgressSegments(listOf(NotificationCompat.ProgressStyle.Segment(total).setColor(palette.outerRingColor.toArgb())))
-            .setProgress(page).setProgressTrackerIcon(IconCompat.createWithBitmap(cover)))
-        val notification = builder.build()
-        synchronized(publicationLock) {
-            if (revision != generation.get() || preferences(context).getString("owner", null) != owner || currentOwner(context) != owner) return
-            preferences(context).edit().putString("comic", comic.id).apply()
-            try { NotificationManagerCompat.from(context).notify(ID, notification) }
-            catch (_: SecurityException) { stop(context); return }
-            active.value = true
-        }
+            .setProgress(page).setProgressTrackerIcon(IconCompat.createWithResource(context, R.drawable.ic_reading_notification)) else null
+        if (style != null) builder.setStyle(style)
+        // Publish immediately: image loading or repeated widget refreshes must not starve the Live Update.
+        if (!notifyCurrent(context, owner, comic.id, revision, buildPromotableReadingNotification(builder))) return
+        val cover = try { WidgetVisualRenderer.loadOrRenderCoverBitmap(context, comic, palette, 120, 180) }
+        catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) { return }
+        builder.setLargeIcon(cover)
+        style?.setProgressTrackerIcon(IconCompat.createWithBitmap(cover))
+        notifyCurrent(context, owner, comic.id, revision, buildPromotableReadingNotification(builder))
     }
+
+    @Suppress("MissingPermission")
+    private fun notifyCurrent(context: Context, owner: String, comicId: String, revision: Long, notification: Notification): Boolean =
+        synchronized(publicationLock) {
+            if (revision != generation.get() || preferences(context).getString("owner", null) != owner || currentOwner(context) != owner) return@synchronized false
+            preferences(context).edit().putString("comic", comicId).apply()
+            try { NotificationManagerCompat.from(context).notify(ID, notification) }
+            catch (_: SecurityException) { stop(context); return@synchronized false }
+            active.value = true
+            true
+        }
 
     private fun action(context: Context, owner: String, comic: String, delta: Int): PendingIntent =
         PendingIntent.getBroadcast(context, ID + delta, Intent(context, ReadingSessionAction::class.java)
@@ -142,6 +158,19 @@ object ReadingLiveActivity {
         refresh(context)
         QuadrinheiroWidgetsSync.updateAllWidgets(context)
     }
+}
+
+internal fun canShowReadingNotifications(context: Context): Boolean {
+    if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return false
+    return Build.VERSION.SDK_INT < 26 || context.getSystemService(NotificationManager::class.java)
+        .getNotificationChannel(ReadingLiveActivity.CHANNEL)?.importance != NotificationManager.IMPORTANCE_NONE
+}
+
+internal fun readingProgressText(comic: ComicEntry): String {
+    val total = comic.pageCount.coerceAtLeast(0)
+    val page = if (total > 0) comic.currentPage.coerceIn(0, total) else comic.currentPage.coerceAtLeast(0)
+    return if (total > 0) "Pág. $page de $total · ${page.toLong() * 100 / total}%"
+    else "Pág. $page · Total não informado"
 }
 
 class ReadingSessionAction : BroadcastReceiver() {

@@ -2,22 +2,27 @@ package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.*
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -33,9 +38,17 @@ fun WelcomeIntroScreen(onContinue: () -> Unit) {
     val motion = LocalAppMotion.current
     val theme = LocalIOS27Theme.current
     val s = LocalAppleMaterials.current.scheme
-    var isFeaturesView by remember { mutableStateOf(false) }
+    var isFeaturesView by rememberSaveable { mutableStateOf(false) }
+    var finishing by remember { mutableStateOf(false) }
+    fun finish() {
+        if (!finishing) {
+            finishing = true
+            onContinue()
+        }
+    }
+    val scrollState = rememberScrollState()
     BackHandler(isFeaturesView) { isFeaturesView = false }
-    val logoSize by animateDpAsState(if (isFeaturesView) 44.dp else 96.dp, motion.spring(1f, 650f), label = "welcomeLogoSize")
+    LaunchedEffect(isFeaturesView) { scrollState.scrollTo(0) }
     val features = remember(s.isLight) {
         listOf(
             AppleFeatureRow(
@@ -70,20 +83,20 @@ fun WelcomeIntroScreen(onContinue: () -> Unit) {
         androidx.compose.ui.graphics.lerp(theme.bgPrimary, theme.accent, 0.04f), theme.bgPrimary)))
         .windowInsetsPadding(WindowInsets.safeDrawing).padding(horizontal = 28.dp).testTag("welcome_intro_root"),
         contentAlignment = Alignment.Center) {
-        val compactWelcome = maxHeight < 680.dp || androidx.compose.ui.platform.LocalDensity.current.fontScale > 1.15f
-        Column(Modifier.widthIn(max = 520.dp).fillMaxWidth().heightIn(min = maxHeight)
+        val compactWelcome = maxHeight < 680.dp || LocalDensity.current.fontScale > 1.15f
+        Column(Modifier.widthIn(max = 520.dp).fillMaxWidth().verticalScroll(scrollState).heightIn(min = maxHeight)
             .padding(vertical = 18.dp), horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center) {
             QuadrinheiroLogo(variant = QuadrinheiroLogoVariant.Primary, titleVisible = false,
-                modifier = Modifier.size(logoSize).testTag("welcome_hero_logo"))
+                modifier = Modifier.size(if (isFeaturesView && compactWelcome) 44.dp else 76.dp)
+                    .testTag("welcome_hero_logo"))
             Spacer(Modifier.height(if (isFeaturesView) 12.dp else 20.dp))
             AnimatedContent(targetState = isFeaturesView, transitionSpec = {
-                (fadeIn(motion.tween(180)) togetherWith fadeOut(motion.tween(100))).using(
-                    SizeTransform(clip = false, sizeAnimationSpec = { _, _ -> motion.spring(1f, 650f) }))
+                (fadeIn(motion.tween(180)) togetherWith fadeOut(motion.tween(100))).using(null)
             }, label = "welcomeStage") { featuresVisible ->
                 Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
                     if (featuresVisible) Text("Bem-vindo ao", fontSize = 25.sp, fontWeight = FontWeight.Bold,
-                        color = theme.textPrimary, textAlign = TextAlign.Center)
+                        color = theme.textPrimary, textAlign = TextAlign.Center, modifier = Modifier.semantics { heading() })
                     QuadrinheiroBrandText(text = "Quadrinheiro", fontSize = 34.sp, color = theme.textPrimary,
                         modifier = Modifier.testTag("welcome_brand"))
                     if (!featuresVisible) {
@@ -110,12 +123,17 @@ fun WelcomeIntroScreen(onContinue: () -> Unit) {
                 }
             }
             Spacer(Modifier.height(if (isFeaturesView) 24.dp else 32.dp))
-            Button(onClick = { if (isFeaturesView) onContinue() else isFeaturesView = true },
-                modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp)
+            LiquidGlassPillButton(
+                label = "Continuar",
+                onClick = { if (isFeaturesView) finish() else isFeaturesView = true },
+                enabled = !finishing,
+                modifier = Modifier.fillMaxWidth()
                     .testTag(if (isFeaturesView) "welcome_primary_button" else "welcome_start_button"),
-                shape = RoundedCornerShape(14.dp), colors = ButtonDefaults.buttonColors(containerColor = theme.accent,
-                    contentColor = if (contrastRatio(Color.White, theme.accent) > contrastRatio(Color.Black, theme.accent)) Color.White else Color.Black)) {
-                Text("Continuar", fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                prominent = true,
+                fontSize = 17.sp
+            )
+            if (!isFeaturesView) {
+                TextButton(onClick = ::finish, enabled = !finishing) { Text("Pular introdução") }
             }
         }
     }

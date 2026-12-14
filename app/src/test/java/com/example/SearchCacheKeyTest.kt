@@ -5,10 +5,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Test
 
-/**
- * A busca guarda resultados em cache por configuração. Se a chave ignorasse idioma, provedor
- * ou capas HD, trocar uma opção devolveria resultados da configuração anterior.
- */
+/** Consulta textual usa o provedor e o idioma. A variante da capa é aplicada na leitura. */
 class SearchCacheKeyTest {
 
     private val engine = MultiApiSearchEngine()
@@ -31,8 +28,8 @@ class SearchCacheKeyTest {
     }
 
     @Test
-    fun hdCoversChangesTheCacheEntry() {
-        assertNotEquals(key(hd = true), key(hd = false))
+    fun hdCoversReusesTheCacheEntry() {
+        assertEquals(key(hd = true), key(hd = false))
     }
 
     @Test
@@ -44,5 +41,20 @@ class SearchCacheKeyTest {
     fun getCachedFindsTheEntryUsingTheSameKey() {
         val cacheKey = engine.searchCacheKey("mulher maravilha", "ALL", "MULTI", true)
         assertEquals(cacheKey, cacheKey.lowercase())
+    }
+
+    @Test
+    fun coverSizeUsesSourceVariantWhenAvailable() {
+        val withSizes = com.example.model.ComicEntry(
+            "apple", "", "Graphic novel", authors = "", publisher = "",
+            coverUrl = "https://is1-ssl.mzstatic.com/image/thumb/example/600x600bb.jpg"
+        )
+        val oneSize = withSizes.copy(coverUrl = "https://catalog.example/covers/600x600bb.jpg")
+        assertEquals(withSizes, com.example.data.AdditionalCatalogSources.coverVariant(withSizes, true))
+        assertEquals(
+            "https://is1-ssl.mzstatic.com/image/thumb/example/200x200bb.jpg",
+            com.example.data.AdditionalCatalogSources.coverVariant(withSizes, false).coverUrl
+        )
+        assertEquals(oneSize, com.example.data.AdditionalCatalogSources.coverVariant(oneSize, false))
     }
 }

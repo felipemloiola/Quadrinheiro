@@ -13,6 +13,25 @@ import org.junit.Test
 class LiquidGlassOpticsContractTest {
 
     @Test
+    fun fingerPositionUsesMeasuredTrackAndMirrorsInRtl() {
+        for (count in 2..4) {
+            val width = 292f
+            val inset = 2f
+            val cell = (width - inset * 2) / count
+            for (index in 0 until count) {
+                val center = inset + (index + .5f) * cell
+                assertEquals(index.toFloat(), SegmentedControlGeometry.fingerValue(center, width, inset, count, false), .001f)
+                assertEquals(index.toFloat(), SegmentedControlGeometry.fingerValue(width - center, width, inset, count, true), .001f)
+            }
+            assertEquals(0f, SegmentedControlGeometry.fingerValue(-12f, width, inset, count, false), .001f)
+            assertEquals(count - 1f, SegmentedControlGeometry.fingerValue(width + 12f, width, inset, count, false), .001f)
+        }
+        assertEquals(0f, SegmentedControlGeometry.fingerValue(0f, 4f, 2f, 4, false), .001f)
+        assertEquals(0f, SegmentedControlGeometry.fingerValue(50f, 292f, 2f, 0, false), .001f)
+        assertEquals(0f, SegmentedControlGeometry.fingerValue(280f, 292f, 2f, 1, true), .001f)
+    }
+
+    @Test
     fun testStandardizedSegmentedControlLupaOverhangAcrossAllTabCounts() {
         // Resting pill must be 100% concentric with the outer track on all 4 sides (iOS HIG)
         assertTrue(SegmentedControlGeometry.isConcentricAtRest())

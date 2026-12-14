@@ -575,7 +575,8 @@ data class ComicEntry(
     val seriesName: String = "",
     val issueNumber: Int = 0,
     val updatedAt: Long = 0L,
-    val isDirty: Boolean = false
+    val isDirty: Boolean = false,
+    val cloudMutationRevision: Long = 0L
 ) {
     val displayTitle: String
         get() = titlePtBr.ifBlank { title }
@@ -634,9 +635,10 @@ data class AppSettings(
     val defaultShelfSort: String = "RECENT", // "RECENT" | "RATING" | "TITLE" | "YEAR"
     val shelfLayout: String = "grid", // "grid" | "list" | "sequences"
     val defaultFormat: String = "Encadernado (TPB)",
-    val searchLanguage: String = "ALL", // "ALL" | "PT"
+    val searchLanguage: String = "PT", // "ALL" | "PT"
     val searchProvider: String = "MULTI", // "MULTI" | "BOOKS" | "MANGA"
     val hdCovers: Boolean = true,
+    val aiRecommendationsEnabled: Boolean = true,
     val spoilerProtection: Boolean = false,
     val halfStarRatings: Boolean = true,
     val allowRereads: Boolean = true,
@@ -854,6 +856,8 @@ enum class UsernameAvailabilityStatus {
     CHECKING,
     AVAILABLE_OWNED,
     AVAILABLE_NEW,
+    UNAVAILABLE,
+    SAVE_FAILED,
     TAKEN,
     INVALID
 }

@@ -6,11 +6,11 @@ import com.kyant.backdrop.catalog.components.LiquidBottomTab
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
 import com.kyant.backdrop.catalog.utils.inspectDragGestures
 
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.heightIn
 
 import com.kyant.backdrop.Backdrop
@@ -69,6 +69,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -82,6 +83,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -111,9 +116,12 @@ import androidx.compose.material3.Text
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
+import com.kyant.backdrop.backdrops.rememberCanvasBackdrop
 import com.kyant.backdrop.highlight.Highlight
 import com.kyant.backdrop.highlight.highlight
 import com.kyant.backdrop.shadow.Shadow
@@ -131,6 +139,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -142,7 +151,10 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -170,8 +182,12 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -196,7 +212,9 @@ import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.GraphicsLayerScope
 import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.util.lerp
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -248,19 +266,34 @@ val LocalLiquidGlassExtremeFling = compositionLocalOf { false }
  * prevenindo crashes nativos de RenderNode no HWUI do Android.
  */
 object LiquidGlassBackdropScope {
-    private var activeRecordingDepth: Int = 0
+    private val activeLayers = java.util.IdentityHashMap<GraphicsLayer, Int>()
 
     fun beginRecording(layer: GraphicsLayer) {
-        activeRecordingDepth++
+        synchronized(activeLayers) {
+            activeLayers[layer] = (activeLayers[layer] ?: 0) + 1
+        }
     }
 
     fun endRecording(layer: GraphicsLayer) {
-        activeRecordingDepth = (activeRecordingDepth - 1).coerceAtLeast(0)
+        synchronized(activeLayers) {
+            val next = (activeLayers[layer] ?: 0) - 1
+            if (next <= 0) {
+                activeLayers.remove(layer)
+            } else {
+                activeLayers[layer] = next
+            }
+        }
     }
 
-    fun isRecording(layer: GraphicsLayer): Boolean = activeRecordingDepth > 0
+    fun isRecording(layer: GraphicsLayer): Boolean =
+        synchronized(activeLayers) {
+            (activeLayers[layer] ?: 0) > 0
+        }
 
-    fun isRecordingAny(): Boolean = activeRecordingDepth > 0
+    fun isRecordingAny(): Boolean =
+        synchronized(activeLayers) {
+            activeLayers.isNotEmpty()
+        }
 }
 
 /**
@@ -375,7 +408,10 @@ fun Modifier.liquidGlass(
         backdrop = backdrop,
         shape = { shape },
         highlight = {
-            Highlight.Default.copy(alpha = if (isLight) 0.82f else 0.64f)
+            adaptiveGlassHighlight(
+                isLight = isLight,
+                alpha = if (isLight) 0.82f else 0.64f
+            )
         },
         shadow = if (elevation > 0.dp) {
             {
@@ -395,9 +431,11 @@ fun Modifier.liquidGlass(
             )
         },
         effects = {
-            if (!settings.reduceTransparency) {
-                vibrancy()
-            }
+            appleGlassColorControls(
+                isLight = isLight,
+                isFrosted = settings.glassVariant == "frosted",
+                reduceTransparency = settings.reduceTransparency
+            )
             val blurPx = if (settings.reduceTransparency) {
                 24f.dp.toPx()
             } else {
@@ -578,9 +616,11 @@ fun Modifier.tintedLiquidBlueButton(
 @Composable
 fun Modifier.liquidGlassRegistrationSheet(
     backdrop: Backdrop = rememberCurrentBackdrop(),
-    cornerRadiusDp: Float = 24f
+    cornerRadiusDp: Float = 24f,
+    edgeHighlight: Boolean = true
 ): Modifier {
     val mat = LocalAppleMaterials.current
+    val settings = com.example.ui.theme.LocalAppSettings.current
     val s = mat.scheme
     val isLight = s.isLight
     val sheetShape = remember(cornerRadiusDp) { RoundedRectangle(cornerRadiusDp.dp) }
@@ -590,22 +630,30 @@ fun Modifier.liquidGlassRegistrationSheet(
         .drawBackdrop(
             backdrop = backdrop,
             shape = { sheetShape },
+            highlight = { if (edgeHighlight) adaptiveGlassHighlight(isLight = isLight) else null },
             effects = {
-                vibrancy()
+                appleGlassColorControls(
+                    isLight = isLight,
+                    isFrosted = settings.glassVariant == "frosted",
+                    reduceTransparency = settings.reduceTransparency
+                )
                 with(density) {
                     val blurPx = 16f.dp.toPx()
-                    val rHeight = 12f.dp.toPx()
-                    val rAmount = 22f.dp.toPx()
-                    if (blurPx >= 1f) {
+                    if (blurPx >= 1f && !blurPx.isNaN()) {
                         blur(blurPx)
                     }
-                    if (rHeight >= 1f && rAmount >= 1f) {
-                        lens(
-                            refractionHeight = rHeight,
-                            refractionAmount = rAmount,
-                            depthEffect = true,
-                            chromaticAberration = mat.edgeRefraction
-                        )
+                    if (size.isSpecified && size.width > 4f && size.height > 4f) {
+                        val maxAllowedHeight = min(size.width, size.height) * 0.46f
+                        val rHeight = 12f.dp.toPx().coerceAtMost(maxAllowedHeight)
+                        val rAmount = 22f.dp.toPx()
+                        if (rHeight >= 1f && rAmount >= 1f) {
+                            lens(
+                                refractionHeight = rHeight,
+                                refractionAmount = rAmount,
+                                depthEffect = true,
+                                chromaticAberration = mat.edgeRefraction
+                            )
+                        }
                     }
                 }
             },
@@ -934,6 +982,8 @@ fun BookCover(
     year: Int? = null,
     spine3d: Boolean = true,
     modifier: Modifier = Modifier,
+    contentScale: ContentScale = ContentScale.Crop,
+    onImageRatio: ((Float) -> Unit)? = null,
     overlayContent: @Composable BoxScope.() -> Unit = {}
 ) {
     if (LocalHomeSkeleton.current != null) { HomeSkeletonBlock(modifier); return }
@@ -1052,16 +1102,17 @@ fun BookCover(
                     .allowRgb565(true)
                     .build()
             }
-            val coverAlpha by animateFloatAsState(
-                targetValue = if (isImageLoaded) 1f else 0f,
-                animationSpec = motion.tween(durationMillis = 280, easing = EaseOut),
-                label = "bookCoverSoftFadeIn"
-            )
             AsyncImage(
                 model = imageRequest,
                 contentDescription = title,
-                contentScale = ContentScale.Crop,
-                onSuccess = { isImageLoaded = true },
+                contentScale = contentScale,
+                onSuccess = { result ->
+                    isImageLoaded = true
+                    val image = result.result.drawable
+                    if (image.intrinsicWidth > 0 && image.intrinsicHeight > 0) {
+                        onImageRatio?.invoke(image.intrinsicWidth.toFloat() / image.intrinsicHeight)
+                    }
+                },
                 onError = {
                     if(com.example.BuildConfig.DEBUG) android.util.Log.d("CoverLoad",
                         it.result.throwable.javaClass.simpleName + ":" + (it.result.throwable.cause?.javaClass?.simpleName ?: ""))
@@ -1070,7 +1121,6 @@ fun BookCover(
                 },
                 modifier = Modifier
                     .fillMaxSize()
-                    .graphicsLayer { alpha = coverAlpha }
             )
         }
 
@@ -1109,13 +1159,18 @@ private fun CoverShimmerPlaceholder(
     val motion by androidx.compose.runtime.rememberUpdatedState(com.example.ui.theme.LocalAppMotion.current)
     val themeColors = com.example.ui.theme.LocalIOS27Theme.current
     val phase = remember { androidx.compose.runtime.mutableFloatStateOf(-1f) }
-    LaunchedEffect(motion.reduced) {
-        if (motion.reduced) { phase.floatValue = 0f; return@LaunchedEffect }
-        val start = androidx.compose.runtime.withFrameNanos { it }
-        while (true) {
-            val elapsed = androidx.compose.runtime.withFrameNanos { (it - start) / 1_000_000L }
-            if (elapsed >= 6000L) break
-            phase.floatValue = -1f + (elapsed % 1350L) / 1350f * 3f
+    val startedAt = remember { android.os.SystemClock.uptimeMillis() }
+    val animateShimmer = !motion.reduced && !LocalLiquidGlassExtremeFling.current
+    LaunchedEffect(animateShimmer) {
+        if (!animateShimmer) {
+            phase.floatValue = .15f
+            return@LaunchedEffect
+        }
+        while (android.os.SystemClock.uptimeMillis() - startedAt < 6000L) {
+            androidx.compose.runtime.withFrameNanos {
+                val elapsed = android.os.SystemClock.uptimeMillis() - startedAt
+                phase.floatValue = -1f + (elapsed % 1350L) / 1350f * 3f
+            }
         }
         phase.floatValue = .15f
     }
@@ -1171,17 +1226,16 @@ fun UserAvatar(
     val themeColors = LocalIOS27Theme.current
     val initial = (profile.name.trim().firstOrNull()?.uppercaseChar() ?: 'F').toString()
 
-    val decodedBitmap = remember(profile.avatarUrl) {
-        val raw = profile.avatarUrl.trim()
-        if (raw.startsWith("data:image")) {
-            try {
-                val base64Part = raw.substringAfter("base64,", "")
-                val bytes = Base64.decode(base64Part, Base64.DEFAULT)
-                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
-            } catch (_: Throwable) {
-                null
+    val trimmedAvatar = remember(profile.avatarUrl) { profile.avatarUrl.trim() }
+    var decodedBitmap by remember(trimmedAvatar) {
+        mutableStateOf(ProfileBitmapMemoryCache.getCached(trimmedAvatar))
+    }
+    LaunchedEffect(trimmedAvatar) {
+        if (decodedBitmap == null && trimmedAvatar.startsWith("data:image")) {
+            decodedBitmap = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                ProfileBitmapMemoryCache.decodeAndCache(trimmedAvatar)
             }
-        } else null
+        }
     }
 
     val preset = AppleAvatarPreset.fromId(profile.avatarPreset)
@@ -1212,9 +1266,10 @@ fun UserAvatar(
             .border(1.5.dp, borderColor, CircleShape),
         contentAlignment = Alignment.Center
     ) {
-        if (decodedBitmap != null) {
+        val avatarBmp = decodedBitmap
+        if (avatarBmp != null) {
             Image(
-                bitmap = decodedBitmap,
+                bitmap = avatarBmp,
                 contentDescription = profile.name,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
@@ -1339,14 +1394,17 @@ fun AppleSlider(
     max: Float = valueRange.endInclusive,
     step: Float = 1f,
     ticks: List<Float> = emptyList(),
-    onChange: (Float) -> Unit = onValueChange,
+    onChange: ((Float) -> Unit)? = null,
     leadingIcon: (@Composable () -> Unit)? = null,
     trailingIcon: (@Composable () -> Unit)? = null,
     accentColor: Color = activeTrackColor,
     forceLensPreview: Boolean = false,
     lightSurface: Boolean = false,
     backdrop: Backdrop? = null,
-    valueProvider: (() -> Float)? = null
+    valueProvider: (() -> Float)? = null,
+    commitOnRelease: Boolean = false,
+    enabled: Boolean = true,
+    controlModifier: Modifier = Modifier
 ) {
     val baseRange = if (min != 0f || max != 100f) min..max else valueRange
     val safeEnd = maxOf(baseRange.endInclusive, baseRange.start + 1f)
@@ -1356,11 +1414,11 @@ fun AppleSlider(
     val actualAccent = if (accentColor != Color(0xFF0088FF)) accentColor else activeTrackColor
     val currentOnValueChange by rememberUpdatedState(onValueChange)
     val currentOnChange by rememberUpdatedState(onChange)
-    val callback = remember(safeRange) {
+    val callback: (Float) -> Unit = remember(safeRange) {
         { v: Float ->
             val clamped = v.coerceIn(safeRange)
             currentOnValueChange(clamped)
-            currentOnChange(clamped)
+            currentOnChange?.invoke(clamped)
         }
     }
     val effectiveBackdrop = backdrop ?: LocalLiquidGlassBackdrop.current ?: rememberLayerBackdrop()
@@ -1377,7 +1435,10 @@ fun AppleSlider(
             visibilityThreshold = threshold,
             backdrop = effectiveBackdrop,
             modifier = Modifier.weight(1f),
-            accentColor = actualAccent
+            accentColor = actualAccent,
+            commitOnRelease = commitOnRelease,
+            valueStep = step.takeIf { commitOnRelease },
+            enabled = enabled, controlModifier = controlModifier
         )
         trailingIcon?.invoke()
     }
@@ -1536,9 +1597,6 @@ data class SegmentOption<T>(
     val icon: ImageVector? = null
 )
 
-/**
- * 5.4 LiquidGlassSegmentedControl (Autêntico Liquid Glass, idêntico à arquitetura do LiquidBottomTabs com SNAP incondicional).
- */
 internal object SegmentedControlGeometry {
     const val TRACK_HEIGHT_DP = 40f
     const val INDICATOR_REST_HEIGHT_DP = 36f
@@ -1546,10 +1604,20 @@ internal object SegmentedControlGeometry {
     // Concentric iOS HIG inset: (TRACK_HEIGHT_DP - INDICATOR_REST_HEIGHT_DP) / 2 == 2.dp on all 4 sides
     const val TRACK_INSET_DP = (TRACK_HEIGHT_DP - INDICATOR_REST_HEIGHT_DP) / 2f // 2.dp
     const val TRACK_PRESS_EXPAND_DP = 2f
+    const val OPTICAL_HORIZONTAL_SPACE_DP = 12f
+    const val OPTICAL_VERTICAL_SPACE_DP = 8f
     const val LUPA_PRESS_EXPAND_WIDTH_DP = 24f // +12.dp per side -> 9.dp net overhang outside track
     const val LUPA_PRESS_EXPAND_HEIGHT_DP = 20f // 36.dp + 20.dp = 56.dp (+10.dp per side -> 7.dp net overhang)
     const val PRESSED_SCALE_TARGET =
         (INDICATOR_REST_HEIGHT_DP + LUPA_PRESS_EXPAND_HEIGHT_DP) / INDICATOR_REST_HEIGHT_DP // 56f / 36f
+
+    fun fingerValue(x: Float, width: Float, inset: Float, count: Int, rtl: Boolean): Float {
+        if (count <= 1 || width <= 2 * inset) return 0f
+        // The pointer is measured in track coordinates even when the parent scrolls this control.
+        val fromStart = if (rtl) width - x else x
+        val cellWidth = (width - 2 * inset) / count
+        return ((fromStart - inset) / cellWidth - .5f).coerceIn(0f, count - 1f)
+    }
 
     fun isConcentricAtRest(): Boolean {
         val trackRadiusDp = TRACK_HEIGHT_DP / 2f
@@ -1599,6 +1667,7 @@ internal object SegmentedControlGeometry {
     }
 }
 
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun LiquidGlassSegmentedControl(
     tabs: List<String>,
@@ -1606,352 +1675,272 @@ fun LiquidGlassSegmentedControl(
     onTabSelected: (Int) -> Unit,
     backdrop: Backdrop,
     modifier: Modifier = Modifier,
-    tabIcons: List<ImageVector?>? = null
+    tabIcons: List<ImageVector?>? = null,
+    scrollableLabels: Boolean = false,
+    forceLensPreview: Boolean = false,
+    optionIdentity: List<Any?> = tabs,
+    labelSize: androidx.compose.ui.unit.TextUnit = if (tabs.size > 3) 12.sp else 13.sp
 ) {
-    val isLightTheme = !LocalIsDarkTheme.current
+    if (tabs.isEmpty()) return
+    val palette = LocalIOS27Theme.current
     val settings = com.example.ui.theme.LocalAppSettings.current
-    // Use the navigation bar renderer and gestures, rather than a second optical implementation.
-    if (!settings.reduceTransparency) {
-        com.kyant.backdrop.catalog.components.LiquidBottomTabs(
-            selectedTabIndex = { selectedIndex }, onTabSelected = onTabSelected,
-            backdrop = backdrop, tabsCount = tabs.size.coerceAtLeast(1),
-            modifier = modifier.fillMaxWidth().selectableGroup(), compact = true,
-            isLightTheme = isLightTheme,
-            accentColor = if (isLightTheme) Color.Black else Color.White,
-            unselectedContentColor = if (isLightTheme) Color.Black else Color.White,
-            containerColor = if (isLightTheme) Color.White.copy(alpha = 0.4f) else Color(0xFF121212).copy(alpha = 0.4f),
-            refractionMultiplier = if (settings.enableLensRefraction) settings.glassIntensity else 0f,
-            chromaticAberrationEnabled = settings.enableChromaticAberration
-        ) {
-            tabs.forEachIndexed { index, title ->
-                LiquidBottomTab(
-                    onClick = { onTabSelected(index) },
-                    modifier = Modifier.semantics { selected = index == selectedIndex }
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        tabIcons?.getOrNull(index)?.let { Icon(it, null, modifier = Modifier.size(16.dp), tint = if (isLightTheme) Color.Black else Color.White) }
-                        BasicText(title, style = TextStyle(color = if (isLightTheme) Color.Black else Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium), maxLines = 1)
-                    }
-                }
-            }
-        }
-        return
+    val isLight = !LocalIsDarkTheme.current
+    val trackColor = if (isLight) Color(0xFFEAEAEF) else Color(0xFF2B2B30)
+    val glass = !settings.reduceTransparency
+    val selectionColor = if (isLight) Color.Black else Color.White
+    val selected = selectedIndex.coerceIn(tabs.indices)
+    val latestSelection by rememberUpdatedState(selected)
+    val latestOnSelect by rememberUpdatedState(onTabSelected)
+    val reduced = com.example.ui.theme.rememberReducedMotion()
+    val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val geometry = SegmentedControlGeometry
+    val inset = geometry.TRACK_INSET_DP.dp
+    val sideSpace = geometry.OPTICAL_HORIZONTAL_SPACE_DP.dp
+    val verticalSpace = geometry.OPTICAL_VERTICAL_SPACE_DP.dp
+    val touchHeight = geometry.MIN_TOUCH_HEIGHT_DP.dp
+    val touchToTrack = (geometry.MIN_TOUCH_HEIGHT_DP - geometry.TRACK_HEIGHT_DP).dp / 2
+    val indicator = remember(scope, optionIdentity) {
+        com.kyant.backdrop.catalog.utils.DampedDragAnimation(
+            animationScope = scope,
+            initialValue = selected.toFloat(),
+            valueRange = 0f..tabs.lastIndex.toFloat(),
+            visibilityThreshold = .001f,
+            initialScale = 1f,
+            pressedScale = geometry.PRESSED_SCALE_TARGET,
+            onDragStarted = {},
+            onDragStopped = {},
+            onDrag = { _, _ -> },
+            reduceMotion = reduced,
+            directTracking = true
+        )
     }
-    val containerColor =
-        if (isLightTheme) Color(0xFFEAEAEF).copy(alpha = 0.72f)
-        else Color(0xFF2B2B30).copy(alpha = 0.62f)
-    val contentColor = if (isLightTheme) Color.Black else Color.White
-    val currentSelectedIndex by rememberUpdatedState(selectedIndex)
-    val currentOnTabSelected by rememberUpdatedState(onTabSelected)
-    val tabsCount = tabs.size.coerceAtLeast(1)
-    val tabsBackdrop = rememberLayerBackdrop()
-
-    BoxWithConstraints(
-        modifier = modifier
-            .fillMaxWidth()
-            .heightIn(min = SegmentedControlGeometry.MIN_TOUCH_HEIGHT_DP.dp),
-        contentAlignment = Alignment.CenterStart
-    ) {
-        val density = LocalDensity.current
-        val tabWidth = with(density) {
-            ((constraints.maxWidth.toFloat() - (SegmentedControlGeometry.TRACK_INSET_DP * 2f).dp.toPx()) / tabsCount)
-                .coerceAtLeast(1f)
+    var pointerValue by remember { mutableIntStateOf(-1) }
+    var holding by remember { mutableStateOf(false) }
+    var gestureVersion by remember { mutableIntStateOf(0) }
+    val windowFocused = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
+    val staticFeedback = reduced() || !glass
+    val currentIndicator by rememberUpdatedState(indicator)
+    val currentOptions by rememberUpdatedState(optionIdentity)
+    val currentRtl by rememberUpdatedState(rtl)
+    val currentScrollable by rememberUpdatedState(scrollableLabels)
+    val currentStatic by rememberUpdatedState(staticFeedback)
+    androidx.activity.compose.BackHandler(enabled = holding) {
+        gestureVersion++
+        holding = false
+    }
+    LaunchedEffect(indicator, selected, gestureVersion) {
+        if (pointerValue >= 0) {
+            pointerValue = -1
+            indicator.release()
         }
-
-        val offsetAnimation = remember { Animatable(0f) }
-        val panelOffset by remember(density) {
-            derivedStateOf {
-                val fraction = (offsetAnimation.value / constraints.maxWidth.coerceAtLeast(1)).fastCoerceIn(-1f, 1f)
-                with(density) {
-                    4f.dp.toPx() * fraction.sign * EaseOut.transform(abs(fraction))
+        if (indicator.targetValue != selected.toFloat()) {
+            if (staticFeedback) indicator.prepareSnap(selected.toFloat())
+            else indicator.animateToValue(selected.toFloat())
+        }
+    }
+    val gesture = if (tabs.size < 2 || !windowFocused) Modifier else Modifier.pointerInput(Unit) {
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            val dragIndicator = currentIndicator
+            val options = currentOptions
+            val directionIsRtl = currentRtl
+            val originalSelection = latestSelection
+            val version = gestureVersion
+            val canScroll = currentScrollable
+            val still = currentStatic
+            fun invalidated() = currentOptions != options || currentRtl != directionIsRtl ||
+                currentStatic != still || latestSelection != originalSelection || gestureVersion != version
+            fun follow(x: Float, animate: Boolean = false) {
+                val value = geometry.fingerValue(x, size.width.toFloat(), inset.toPx(), options.size, directionIsRtl)
+                // Keep the visual lens continuous while filtering jitter at a segment boundary.
+                val deadband = (4.dp.toPx() * options.size / size.width.coerceAtLeast(1)).coerceAtMost(.12f)
+                if (pointerValue < 0 || kotlin.math.abs(value - pointerValue) > .5f + deadband) {
+                    pointerValue = value.roundToInt()
+                }
+                if (!still) {
+                    if (animate) dragIndicator.animateToValue(value)
+                    else dragIndicator.updateValue(value)
                 }
             }
-        }
-
-        val isLtr = LocalLayoutDirection.current == LayoutDirection.Ltr
-        val animationScope = rememberCoroutineScope()
-        val reduceMotion = com.example.ui.theme.rememberReducedMotion()
-        var didDrag by remember { mutableStateOf(false) }
-
-        val dampedDragAnimation = remember(animationScope, tabsCount) {
-            DampedDragAnimation(
-                animationScope = animationScope,
-                initialValue = selectedIndex.coerceIn(0, tabsCount - 1).toFloat(),
-                valueRange = 0f..(tabsCount - 1).toFloat(),
-                visibilityThreshold = 0.001f,
-                initialScale = 1f,
-                pressedScale = SegmentedControlGeometry.PRESSED_SCALE_TARGET,
-                onDragStarted = {},
-                onDragStopped = {
-                    // SNAP INCONDICIONAL: garante que NUNCA pare no meio!
-                    val targetIndex = targetValue.roundToInt().coerceIn(0, tabsCount - 1)
-                    didDrag = false
-                    if (currentSelectedIndex != targetIndex) {
-                        currentOnTabSelected(targetIndex)
-                    }
-                    animateToValue(targetIndex.toFloat())
-                    animationScope.launch {
-                        if (reduceMotion()) {
-                            offsetAnimation.snapTo(0f)
-                        } else {
-                            offsetAnimation.animateTo(
-                                0f,
-                                spring(1f, 300f, 0.5f)
-                            )
+            var committed = false
+            var x = down.position.x
+            try {
+                if (!canScroll) {
+                    if (!still) dragIndicator.press()
+                }
+                // A quick swipe can still scroll. Once the hold is claimed, consume movement and up.
+                val claim = withTimeoutOrNull(180L) {
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        val finger = event.changes.firstOrNull { it.id == down.id }
+                        if (finger == null || finger.isConsumed ||
+                            event.changes.any { it.id != down.id && it.pressed }) return@withTimeoutOrNull false
+                        if (!finger.pressed) {
+                            // A controlled selection can change before this press reaches the hold threshold.
+                            if (invalidated()) finger.consume()
+                            return@withTimeoutOrNull false
+                        }
+                        val movement = finger.position - down.position
+                        x = finger.position.x
+                        if (movement.getDistance() > viewConfiguration.touchSlop) {
+                            val horizontal = !canScroll && kotlin.math.abs(movement.x) > kotlin.math.abs(movement.y)
+                            if (horizontal) finger.consume()
+                            return@withTimeoutOrNull horizontal
                         }
                     }
-                },
-                onDrag = { _, dragAmount ->
-                    if (!didDrag) {
-                        didDrag = dragAmount.x != 0f
+                    @Suppress("UNREACHABLE_CODE")
+                    false
+                }
+                if (claim == false) return@awaitEachGesture
+                var acceptsSelection = !invalidated()
+                holding = acceptsSelection
+                if (acceptsSelection) {
+                    if (canScroll && !still) dragIndicator.press()
+                    follow(x, animate = claim == null)
+                }
+                while (true) {
+                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                    val finger = event.changes.firstOrNull { it.id == down.id } ?: break
+                    if (finger.isConsumed || event.changes.any { it.id != down.id && it.pressed }) break
+                    acceptsSelection = acceptsSelection && !invalidated()
+                    if (acceptsSelection && finger.position.x != x) {
+                        x = finger.position.x
+                        follow(x)
                     }
-                    updateValue(
-                        (targetValue + dragAmount.x / tabWidth * if (isLtr) 1f else -1f)
-                            .fastCoerceIn(0f, (tabsCount - 1).toFloat())
-                    )
-                    animationScope.launch {
-                        offsetAnimation.snapTo(offsetAnimation.value + dragAmount.x)
+                    finger.consume()
+                    if (!finger.pressed) {
+                        if (acceptsSelection) {
+                            val next = pointerValue
+                            if (!still) dragIndicator.animateToValue(next.toFloat())
+                            if (next != latestSelection) latestOnSelect(next)
+                            committed = true
+                        }
+                        break
                     }
-                },
-                reduceMotion = reduceMotion
-            )
-        }
-
-        LaunchedEffect(selectedIndex) {
-            val clamped = selectedIndex.coerceIn(0, tabsCount - 1).toFloat()
-            if (dampedDragAnimation.targetValue != clamped) {
-                dampedDragAnimation.animateToValue(clamped)
+                }
+            } finally {
+                if (!still) {
+                    if (!committed && (!canScroll || pointerValue >= 0) &&
+                        dragIndicator.targetValue != latestSelection.toFloat()
+                    ) {
+                        dragIndicator.animateToValue(latestSelection.toFloat())
+                    }
+                    dragIndicator.release()
+                }
+                pointerValue = -1
+                holding = false
             }
         }
+    }
 
-        val interactiveHighlight = remember(animationScope) {
-            com.kyant.backdrop.catalog.legacy.InteractiveHighlight(
-                animationScope = animationScope,
-                position = { size, _ ->
-                    Offset(
-                        if (isLtr) (dampedDragAnimation.value + 0.5f) * tabWidth + panelOffset
-                        else size.width - (dampedDragAnimation.value + 0.5f) * tabWidth + panelOffset,
-                        size.height / 2f
-                    )
-                },
-                reduceMotion = reduceMotion
-            )
+    Box(modifier.fillMaxWidth().selectableGroup().padding(horizontal = sideSpace, vertical = verticalSpace)) {
+        val pressProgress = {
+            if (staticFeedback) 0f else if (forceLensPreview && pointerValue < 0) 1f
+            else indicator.pressProgress
         }
+        // Export the track material alone. The pressed lens must never sample the labels.
+        val trackMaterial = if (glass) rememberLayerBackdrop() else null
+        val track = if (glass) Modifier.drawBackdrop(
+            exportedBackdrop = trackMaterial,
+            backdrop = backdrop,
+            shape = { ContinuousCapsule },
+            effects = { vibrancy(); blur(5.dp.toPx()) },
+            layerBlock = if (staticFeedback) null else ({
+                val press = pressProgress()
+                val expansion = geometry.TRACK_PRESS_EXPAND_DP.dp.toPx()
+                scaleX = geometry.computeTrackScaleX(size.width, expansion, press)
+                scaleY = geometry.computeTrackScaleY(size.height, expansion, press)
+            }),
+            onDrawSurface = { drawRect(trackColor.copy(alpha = lerp(.45f, .24f, pressProgress()))) }
+        ) else Modifier.background(trackColor, ContinuousCapsule)
 
-        val rowContent: @Composable RowScope.() -> Unit = {
-            tabs.forEachIndexed { index, title ->
-                Column(
-                    modifier = Modifier
-                        .clip(ContinuousCapsule)
-                        .pointerInput(dampedDragAnimation, index) {
-                            awaitEachGesture {
-                                awaitFirstDown(requireUnconsumed = false)
-                                dampedDragAnimation.press()
-                                val up = waitForUpOrCancellation()
-                                dampedDragAnimation.release()
-                            }
-                        }
-                        .selectable(
-                            selected = currentSelectedIndex == index,
-                            interactionSource = null,
-                            indication = null,
-                            role = androidx.compose.ui.semantics.Role.Tab,
-                            onClick = {
-                                currentOnTabSelected(index)
-                                animationScope.launch {
-                                    dampedDragAnimation.animateToValue(index.toFloat())
-                                }
-                            }
+        val lensBackdrop = if (trackMaterial != null) rememberCombinedBackdrop(backdrop, trackMaterial) else null
+        Box(Modifier.fillMaxWidth().then(gesture)) {
+            Box(Modifier.matchParentSize().padding(vertical = touchToTrack).then(track))
+            Box(Modifier.matchParentSize().padding(horizontal = inset, vertical = touchToTrack + inset)) {
+                val shape = ContinuousCapsule
+                val thumb = if (lensBackdrop != null) Modifier.drawBackdrop(
+                    backdrop = lensBackdrop,
+                    shape = { shape },
+                    effects = {
+                        val press = pressProgress()
+                        if (settings.enableLensRefraction && settings.edgeRefraction) lens(
+                            lerp(5.dp.toPx(), 12.dp.toPx(), press) * settings.glassIntensity,
+                            lerp(8.dp.toPx(), 20.dp.toPx(), press) * settings.glassIntensity,
+                            depthEffect = true,
+                            chromaticAberration = settings.enableChromaticAberration
                         )
-                        .fillMaxHeight()
-                        .weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
+                    },
+                    highlight = { adaptiveGlassHighlight(isLight = isLight, alpha = lerp(.35f, 1f, pressProgress())) },
+                    layerBlock = if (staticFeedback) null else ({
+                        val index = indicator.value.coerceIn(0f, tabs.lastIndex.toFloat())
+                        val preview = forceLensPreview && pointerValue < 0
+                        val dampedX = if (preview) geometry.PRESSED_SCALE_TARGET else indicator.scaleX
+                        val dampedY = if (preview) geometry.PRESSED_SCALE_TARGET else indicator.scaleY
+                        val nearestEnd = minOf(index, tabs.lastIndex - index) * size.width
+                        val allowedX = 1f + 2 * (nearestEnd + (sideSpace + inset).toPx()) / size.width.coerceAtLeast(1f)
+                        val allowedY = 1f + 2 * (verticalSpace + touchToTrack + inset).toPx() / size.height.coerceAtLeast(1f)
+                        scaleX = geometry.computeLupaScaleX(size.width, geometry.LUPA_PRESS_EXPAND_WIDTH_DP.dp.toPx(),
+                            dampedX, indicator.velocity).coerceAtMost(allowedX)
+                        scaleY = geometry.computeLupaScaleY(size.height, geometry.LUPA_PRESS_EXPAND_HEIGHT_DP.dp.toPx(),
+                            dampedY, indicator.velocity).coerceAtMost(allowedY)
+                    }),
+                    onDrawSurface = {
+                        drawRect(selectionColor.copy(alpha = lerp(.14f, .08f, pressProgress())))
+                    }
+                ) else Modifier.drawBehind {
+                    drawRoundRect(selectionColor.copy(alpha = if (pointerValue >= 0) .23f else .14f),
+                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(size.height / 2f))
+                }
+                Box(Modifier.fillMaxHeight().fillMaxWidth(1f / tabs.size).graphicsLayer {
+                    val index = if (staticFeedback) pointerValue.takeIf { it >= 0 }?.toFloat() ?: selected.toFloat()
+                        else indicator.value.coerceIn(0f, tabs.lastIndex.toFloat())
+                    translationX = index * size.width * if (rtl) -1f else 1f
+                }.then(thumb))
+            }
+            Row(Modifier.fillMaxWidth().padding(horizontal = inset), verticalAlignment = Alignment.CenterVertically) {
+                tabs.forEachIndexed { index, label ->
+                    val reveal = if (scrollableLabels) remember { BringIntoViewRequester() } else null
+                    if (reveal != null && selected == index) LaunchedEffect(reveal) {
+                        androidx.compose.runtime.withFrameNanos { }
+                        reveal.bringIntoView()
+                    }
                     Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        val icon = tabIcons?.getOrNull(index)
-                        if (icon != null) {
-                            Icon(
-                                imageVector = icon,
-                                contentDescription = null,
-                                tint = androidx.compose.material3.LocalContentColor.current,
-                                modifier = Modifier.size(16.dp)
+                        Modifier.weight(1f).heightIn(min = touchHeight)
+                            .then(if (reveal == null) Modifier else Modifier.bringIntoViewRequester(reveal)
+                                .onFocusChanged { if (it.isFocused) scope.launch { reveal.bringIntoView() } })
+                            .selectable(
+                                selected = index == selected,
+                                role = androidx.compose.ui.semantics.Role.Tab,
+                                onClick = { if (index != latestSelection) latestOnSelect(index) }
                             )
+                            .padding(horizontal = 4.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally)
+                    ) {
+                        if (density.fontScale <= 1.2f && tabs.size < 4) {
+                            tabIcons?.getOrNull(index)?.let {
+                                Icon(it, null, tint = palette.textPrimary, modifier = Modifier.size(14.dp))
+                            }
                         }
                         BasicText(
-                            text = title,
+                            label,
                             style = TextStyle(
-                                color = androidx.compose.material3.LocalContentColor.current,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Medium
+                                color = palette.textPrimary,
+                                fontSize = labelSize,
+                                fontWeight = FontWeight.Medium,
+                                textAlign = androidx.compose.ui.text.style.TextAlign.Center
                             ),
-                            maxLines = 1
+                            maxLines = if (scrollableLabels) 1 else Int.MAX_VALUE,
+                            softWrap = !scrollableLabels,
+                            overflow = TextOverflow.Clip
                         )
                     }
                 }
             }
         }
-
-        val trackBaseHighlightAlpha = if (isLightTheme) 0.55f else 0.42f
-
-        CompositionLocalProvider(
-            androidx.compose.material3.LocalContentColor provides contentColor
-        ) {
-            Row(
-                Modifier
-                    .graphicsLayer { translationX = panelOffset }
-                    .drawBackdrop(
-                        backdrop = backdrop,
-                        shape = { ContinuousCapsule },
-                        highlight = {
-                            Highlight.Default.copy(alpha = trackBaseHighlightAlpha)
-                        },
-                        effects = {
-                            vibrancy()
-                            blur(8f.dp.toPx())
-                            if (settings.enableLensRefraction && !settings.reduceTransparency) {
-                                lens(24f.dp.toPx() * settings.glassIntensity, 32f.dp.toPx() * settings.glassIntensity, depthEffect = true, chromaticAberration = settings.enableChromaticAberration)
-                            }
-                        },
-                        layerBlock = {
-                            val progress = dampedDragAnimation.pressProgress
-                            val expandPx = SegmentedControlGeometry.TRACK_PRESS_EXPAND_DP.dp.toPx()
-                            scaleX = SegmentedControlGeometry.computeTrackScaleX(size.width, expandPx, progress)
-                            scaleY = SegmentedControlGeometry.computeTrackScaleY(size.height, expandPx, progress)
-                        },
-                        onDrawSurface = { drawRect(containerColor) }
-                    )
-                    .then(interactiveHighlight.modifier)
-                    .height(SegmentedControlGeometry.TRACK_HEIGHT_DP.dp)
-                    .fillMaxWidth()
-                    .padding(SegmentedControlGeometry.TRACK_INSET_DP.dp)
-                    .selectableGroup(),
-                verticalAlignment = Alignment.CenterVertically,
-                content = rowContent
-            )
-        }
-
-        CompositionLocalProvider(
-            androidx.compose.material3.LocalContentColor provides contentColor
-        ) {
-            Row(
-                Modifier
-                    .clearAndSetSemantics {}
-                    .alpha(0f)
-                    .layerBackdrop(
-                        backdrop = tabsBackdrop,
-                        reuseRecordedContent = true
-                    )
-                    .graphicsLayer {
-                        translationX = panelOffset
-                    }
-                    .drawBackdrop(
-                        backdrop = backdrop,
-                        shape = { ContinuousCapsule },
-                        highlight = {
-                            val progress = dampedDragAnimation.pressProgress
-                            Highlight.Default.copy(alpha = progress)
-                        },
-                        effects = {
-                            val progress = dampedDragAnimation.pressProgress
-                            if (progress > 0.005f) {
-                                vibrancy()
-                                blur(8f.dp.toPx())
-                                if (settings.enableLensRefraction && !settings.reduceTransparency) {
-                                    lens(24f.dp.toPx() * progress * settings.glassIntensity, 32f.dp.toPx() * progress * settings.glassIntensity, depthEffect = true, chromaticAberration = settings.enableChromaticAberration)
-                                }
-                            }
-                        },
-                        layerBlock = {
-                            val progress = dampedDragAnimation.pressProgress
-                            val expandPx = SegmentedControlGeometry.TRACK_PRESS_EXPAND_DP.dp.toPx()
-                            scaleX = SegmentedControlGeometry.computeTrackScaleX(size.width, expandPx, progress)
-                            scaleY = SegmentedControlGeometry.computeTrackScaleY(size.height, expandPx, progress)
-                        },
-                        onDrawSurface = { drawRect(containerColor) }
-                    )
-                    .then(interactiveHighlight.modifier)
-                    .height(SegmentedControlGeometry.TRACK_HEIGHT_DP.dp)
-                    .fillMaxWidth()
-                    .padding(SegmentedControlGeometry.TRACK_INSET_DP.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                content = rowContent
-            )
-        }
-
-        Box(
-            Modifier
-                .padding(horizontal = SegmentedControlGeometry.TRACK_INSET_DP.dp)
-                .graphicsLayer {
-                    translationX =
-                        if (isLtr) dampedDragAnimation.value * tabWidth + panelOffset
-                        else size.width - (dampedDragAnimation.value + 1f) * tabWidth + panelOffset
-                }
-                .then(interactiveHighlight.gestureModifier)
-                .then(dampedDragAnimation.modifier)
-                .drawBackdrop(
-                    backdrop = rememberCombinedBackdrop(backdrop, tabsBackdrop),
-                    shape = { ContinuousCapsule },
-                    highlight = {
-                        val progress = dampedDragAnimation.pressProgress
-                        Highlight.Default.copy(alpha = lerp(0.28f, 1f, progress))
-                    },
-                    shadow = {
-                        val progress = dampedDragAnimation.pressProgress
-                        Shadow(alpha = progress)
-                    },
-                    innerShadow = {
-                        val progress = dampedDragAnimation.pressProgress
-                        InnerShadow(radius = 6f.dp * progress, alpha = progress)
-                    },
-                    effects = {
-                        val progress = dampedDragAnimation.pressProgress
-                        val opticalProgress = 0.2f + 0.8f * progress
-                        if (opticalProgress > 0.005f) {
-                            val chromatic = !settings.reduceTransparency && settings.enableChromaticAberration
-                            if (settings.enableLensRefraction && !settings.reduceTransparency) {
-                                lens(
-                                    lerp(4f.dp.toPx(), 12f.dp.toPx(), progress) * settings.glassIntensity,
-                                    lerp(6f.dp.toPx(), 18f.dp.toPx(), progress) * settings.glassIntensity,
-                                    depthEffect = true,
-                                    chromaticAberration = chromatic
-                                )
-                            }
-                        }
-                    },
-                    layerBlock = {
-                        scaleX = SegmentedControlGeometry.computeLupaScaleX(
-                            indicatorWidthPx = size.width,
-                            expandWidthPx = SegmentedControlGeometry.LUPA_PRESS_EXPAND_WIDTH_DP.dp.toPx(),
-                            dampedScaleX = dampedDragAnimation.scaleX,
-                            velocity = dampedDragAnimation.velocity
-                        )
-                        scaleY = SegmentedControlGeometry.computeLupaScaleY(
-                            indicatorHeightPx = size.height,
-                            expandHeightPx = SegmentedControlGeometry.LUPA_PRESS_EXPAND_HEIGHT_DP.dp.toPx(),
-                            dampedScaleY = dampedDragAnimation.scaleY,
-                            velocity = dampedDragAnimation.velocity
-                        )
-                    },
-                    onDrawSurface = {
-                        val progress = dampedDragAnimation.pressProgress
-                        drawRect(
-                            if (isLightTheme) Color.Black.copy(alpha = 0.09f)
-                            else Color.White.copy(alpha = 0.14f),
-                            alpha = 1f - progress
-                        )
-                        drawRect(
-                            color = if (isLightTheme) Color.White.copy(alpha = 0.12f * progress)
-                            else Color.White.copy(alpha = 0.06f * progress)
-                        )
-                    }
-                )
-                .height(SegmentedControlGeometry.INDICATOR_REST_HEIGHT_DP.dp)
-                .fillMaxWidth(1f / tabsCount)
-        )
     }
 }
 
@@ -1962,16 +1951,18 @@ fun AppleSegmentedPicker(
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier,
     icons: List<ImageVector?>? = null,
-    backdrop: Backdrop? = null
+    backdrop: Backdrop? = null,
+    forceLensPreview: Boolean = false
 ) {
-    val effectiveBackdrop = backdrop ?: LocalLiquidGlassBackdrop.current ?: rememberLayerBackdrop()
+    val effectiveBackdrop = backdrop ?: rememberCurrentBackdrop()
     LiquidGlassSegmentedControl(
         tabs = options,
         selectedIndex = selectedIndex,
         onTabSelected = onSelect,
         backdrop = effectiveBackdrop,
         modifier = modifier,
-        tabIcons = icons
+        tabIcons = icons,
+        forceLensPreview = forceLensPreview
     )
 }
 
@@ -1989,15 +1980,18 @@ fun <T> AppleSegmentedPicker(
     val selectedIndex = remember(options, value) {
         options.indexOfFirst { it.value == value }.coerceAtLeast(0)
     }
-    AppleSegmentedPicker(
-        options = labels,
+    val effectiveBackdrop = backdrop ?: rememberCurrentBackdrop()
+    LiquidGlassSegmentedControl(
+        tabs = labels,
         selectedIndex = selectedIndex,
-        onSelect = { idx ->
+        onTabSelected = { idx ->
             options.getOrNull(idx)?.let { onChange(it.value) }
         },
         modifier = modifier,
-        icons = icons,
-        backdrop = backdrop
+        tabIcons = icons,
+        backdrop = effectiveBackdrop,
+        forceLensPreview = forceLensPreview,
+        optionIdentity = options
     )
 }
 
@@ -2018,6 +2012,9 @@ fun LiquidGlassModeSwitcher(
     )
 }
 
+internal fun higDestructiveRed(isLight: Boolean): Color =
+    if (isLight) Color(0xFFFF3B30) else Color(0xFFFF453A)
+
 /**
  * Modelo de item para o Menu Flutuante de Liquid Glass (iOS 26 / SwiftUI Menu).
  */
@@ -2027,6 +2024,7 @@ class LiquidGlassMenuItemData(
     val icon: ImageVector? = null,
     val selected: Boolean = false,
     val showDividerBelow: Boolean = false,
+    val destructive: Boolean = false,
     val onClick: () -> Unit
 )
 
@@ -2038,15 +2036,14 @@ class LiquidGlassMenuRequest(
     val triggerIcon: ImageVector? = Icons.Default.UnfoldMore,
     val items: List<LiquidGlassMenuItemData>,
     val onDismiss: () -> Unit,
-    val openNonce: Long = 0L
+    val selectionMenu: Boolean = true,
+    val minimumSurfaceAlpha: Float = 0f,
+    val restoreTriggerFocus: (() -> Unit)? = null,
+    val readingColumnSupport: Boolean = false
 )
 
 @androidx.compose.runtime.Stable
 class LiquidGlassMenuHostState {
-    private data class PendingMenuAction(val id: String, val openNonce: Long, val run: () -> Unit)
-
-    private var nextNonce = 0L
-    private var pendingAction: PendingMenuAction? = null
     var currentRequest by mutableStateOf<LiquidGlassMenuRequest?>(null)
         private set
     var morphingMenuId by mutableStateOf<String?>(null)
@@ -2058,22 +2055,22 @@ class LiquidGlassMenuHostState {
         return currentRequest?.id == id || morphingMenuId == id
     }
 
+    // A held trigger owns the pointer stream even after the menu is drawn above it.
+    internal var onTriggerDrag: ((Offset, Boolean) -> Unit)? = null
     internal var menuProgressProvider: (() -> Float)? = null
 
     fun progressForMenu(id: String): Float {
-        return if (morphingMenuId == id && (currentRequest?.id ?: id) == id) {
-            menuProgressProvider?.invoke() ?: activeMenuProgress
-        } else {
-            0f
-        }
+        return if (isMenuVisibleOrMorphing(id)) menuProgressProvider?.invoke() ?: activeMenuProgress else 0f
     }
 
     fun showMenu(request: LiquidGlassMenuRequest) {
-        pendingAction = null
-        val previous = currentRequest
-        if (previous != null && previous.id != request.id) { previous.onDismiss() }
-        nextNonce += 1L
-        currentRequest = LiquidGlassMenuRequest(request.id, request.anchorBounds, request.triggerLabel, request.triggerIcon, request.items, request.onDismiss, if (request.openNonce != 0L) request.openNonce else nextNonce)
+        if (request.items.isEmpty()) {
+            if (currentRequest?.id == request.id) dismissMenu(request.id) else request.onDismiss()
+            return
+        }
+        if (currentRequest?.id != request.id) onTriggerDrag = null
+        morphingMenuId = request.id
+        currentRequest = request
     }
 
     fun updateTriggerLabel(id: String, newLabel: String) {
@@ -2085,7 +2082,11 @@ class LiquidGlassMenuHostState {
                 triggerLabel = newLabel,
                 triggerIcon = current.triggerIcon,
                 items = current.items,
-                onDismiss = current.onDismiss, openNonce = current.openNonce
+                onDismiss = current.onDismiss,
+                selectionMenu = current.selectionMenu,
+                minimumSurfaceAlpha = current.minimumSurfaceAlpha,
+                restoreTriggerFocus = current.restoreTriggerFocus,
+                readingColumnSupport = current.readingColumnSupport
             )
         }
     }
@@ -2099,42 +2100,60 @@ class LiquidGlassMenuHostState {
                 triggerLabel = current.triggerLabel,
                 triggerIcon = current.triggerIcon,
                 items = current.items,
-                onDismiss = current.onDismiss, openNonce = current.openNonce
+                onDismiss = current.onDismiss,
+                selectionMenu = current.selectionMenu,
+                minimumSurfaceAlpha = current.minimumSurfaceAlpha,
+                restoreTriggerFocus = current.restoreTriggerFocus,
+                readingColumnSupport = current.readingColumnSupport
             )
         }
     }
 
-    internal fun selectMenuItem(request: LiquidGlassMenuRequest, index: Int, waitForCollapse: Boolean): Boolean {
-        val current = currentRequest ?: return false
-        if (current.id != request.id || current.openNonce != request.openNonce) return false
-        val item = current.items.getOrNull(index) ?: return false
-        if (waitForCollapse) {
-            pendingAction = PendingMenuAction(current.id, current.openNonce, item.onClick)
-        }
-        dismissCurrent(current)
-        if (!waitForCollapse) item.onClick()
-        return true
-    }
-
-    internal fun completeMenuCollapse(request: LiquidGlassMenuRequest) {
-        val pending = pendingAction ?: return
-        if (currentRequest == null && pending.id == request.id && pending.openNonce == request.openNonce) {
-            pendingAction = null
-            pending.run()
-        }
-    }
-
-    fun dismissMenu(id: String? = null) {
-        if (id == null || pendingAction?.id == id) pendingAction = null
+    fun dismissMenu(id: String? = null, restoreFocus: Boolean = true) {
         val current = currentRequest
         if (current != null && (id == null || current.id == id)) {
-            dismissCurrent(current)
+            onTriggerDrag = null
+            currentRequest = null
+            current.onDismiss()
+            if (restoreFocus && currentRequest == null) current.restoreTriggerFocus?.invoke()
         }
     }
+}
 
-    private fun dismissCurrent(current: LiquidGlassMenuRequest) {
-        currentRequest = null
-        current.onDismiss()
+/** A long press starts on the trigger. Forward that same pointer to the menu until release. */
+internal fun Modifier.trackMenuPress(host: LiquidGlassMenuHostState?, id: String?, onPosition: (Offset) -> Unit = {}): Modifier {
+    if (host == null || id == null) return this
+    return pointerInput(host, id) {
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            onPosition(down.position)
+            var dragged = false
+            var heldItems = host.currentRequest?.takeIf { it.id == id }?.items
+            try {
+                do {
+                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                    val finger = event.changes.firstOrNull { it.id == down.id } ?: break
+                    if (event.changes.any { it.id != down.id && it.pressed }) break
+                    onPosition(finger.position)
+                    val request = host.currentRequest
+                    if (heldItems != null && (request == null || request.id != id || request.items !== heldItems)) {
+                        if (dragged) finger.consume()
+                        break
+                    }
+                    if (request != null && request.id == id) {
+                        if (heldItems == null) heldItems = request.items
+                        if ((finger.position - down.position).getDistance() > viewConfiguration.touchSlop) dragged = true
+                        if (dragged) {
+                            val bounds = request.anchorBounds
+                            finger.consume()
+                            host.onTriggerDrag?.invoke(Offset(bounds.left.toFloat(), bounds.top.toFloat()) + finger.position, !finger.pressed)
+                        }
+                    }
+                } while (finger.pressed)
+            } finally {
+                if (host.currentRequest?.id == id) host.onTriggerDrag?.invoke(Offset.Unspecified, false)
+            }
+        }
     }
 }
 
@@ -2143,18 +2162,26 @@ val LocalLiquidGlassMenuHost = staticCompositionLocalOf<LiquidGlassMenuHostState
 /** Root overlay; measures menu rows once and animates an interruptible render layer. */
 @Composable
 fun LiquidGlassMenuOverlayHost(state: LiquidGlassMenuHostState, backdrop: Backdrop, modifier: Modifier = Modifier) {
-    RetainedGlassMenu(state, backdrop, modifier)
+    var origin by remember { mutableStateOf(Offset.Unspecified) }
+    Box(modifier.fillMaxSize().safeDrawingPadding()) {
+        Box(Modifier.matchParentSize().onGloballyPositioned { origin = it.positionInRoot() }) {
+            if (origin.isSpecified) RetainedGlassMenu(state, backdrop, Modifier.fillMaxSize(), origin)
+        }
+    }
 }
 
 /**
  * 5.4 AppleMenuPicker (Pop-up Menu Picker com efeito gelatinoso iOS 26 Liquid Glass real sobre o conteúdo da tela).
  */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun <T> AppleMenuPicker(
     options: List<SegmentOption<T>>,
     value: T,
     onChange: (T) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    sectionLabel: String? = null,
+    showSectionLabel: Boolean = false
 ) {
     val motion by androidx.compose.runtime.rememberUpdatedState(com.example.ui.theme.LocalAppMotion.current)
     val mat = LocalAppleMaterials.current
@@ -2163,12 +2190,25 @@ fun <T> AppleMenuPicker(
     val settings = com.example.ui.theme.LocalAppSettings.current
     val density = LocalDensity.current
     val backdrop = rememberCurrentBackdrop()
-    val menuHost = LocalLiquidGlassMenuHost.current
+    val externalMenuHost = LocalLiquidGlassMenuHost.current
+    val localFallbackHost = remember { LiquidGlassMenuHostState() }
+    val menuHost = externalMenuHost ?: localFallbackHost
     val menuId = remember { "apple_menu_${System.nanoTime()}" }
+    val triggerFocus = remember { androidx.compose.ui.focus.FocusRequester() }
+    val windowInfo = androidx.compose.ui.platform.LocalWindowInfo.current
+    var restoreFocus by remember { mutableStateOf(false) }
+    LaunchedEffect(restoreFocus) {
+        if (restoreFocus) {
+            snapshotFlow { windowInfo.isWindowFocused && menuHost.currentRequest == null }.first { it }
+            triggerFocus.requestFocus()
+            restoreFocus = false
+        }
+    }
 
     var open by remember { mutableStateOf(false) }
     var anchorBounds by remember { mutableStateOf(IntRect.Zero) }
-    val currentOpt = options.firstOrNull { it.value == value } ?: options.first()
+    var popupAnchorBounds by remember { mutableStateOf(IntRect.Zero) }
+    val currentOpt = options.firstOrNull { it.value == value } ?: options.firstOrNull() ?: return
     val currentOnChange by rememberUpdatedState(onChange)
 
     // GLASS_PRESS_FEEDBACK_V2: one touch handler for both click and press.
@@ -2177,31 +2217,21 @@ fun <T> AppleMenuPicker(
     val pickerInteractions = remember { MutableInteractionSource() }
     val pickerPressed by pickerInteractions.collectIsPressedAsState()
     val pickerPressProgress by animateFloatAsState(
-        targetValue = if (pickerPressed) 1f else 0f,
+        targetValue = if (pickerPressed && !motion.reduced) 1f else 0f,
         animationSpec = motion.spring(dampingRatio = 0.62f, stiffness = 420f),
         label = "pickerGlassPress"
     )
-    val animationScope = rememberCoroutineScope()
-    val triggerHighlight = remember(animationScope) {
-        InteractiveHighlight(reduceMotion = { motion.reduced }, animationScope = animationScope)
-    }
-
     // Progresso contínuo (0f..1f) da gota do menu para cross-morph suave sem nunca piscar ou sumir o botão
-    val hostProgress = { menuHost?.progressForMenu(menuId) ?: 0f }
-    fun triggerMorphAlpha() = if (motion.reduced) {
-        if (menuHost?.currentRequest?.id == menuId) 0f else 1f
-    } else {
-        (1f - hostProgress() / 0.4f).coerceIn(0f, 1f)
-    }
+    val hostProgress = { menuHost.progressForMenu(menuId) }
+    fun triggerMorphAlpha() = (1f - hostProgress() / 0.20f).coerceIn(0f, 1f)
     fun triggerMorphScale() = lerp(1f, 0.94f, (hostProgress() / 0.45f).coerceIn(0f, 1f))
 
     val menuItems = remember(options, value) {
-        options.mapIndexed { idx, opt ->
+        options.map { opt ->
             LiquidGlassMenuItemData(
                 label = opt.label,
                 icon = opt.icon,
                 selected = opt.value == value,
-                showDividerBelow = idx < options.lastIndex,
                 onClick = {
                     currentOnChange(opt.value)
                     open = false
@@ -2210,37 +2240,41 @@ fun <T> AppleMenuPicker(
         }
     }
 
-    LaunchedEffect(open, anchorBounds, menuItems, currentOpt.label, menuHost) {
-        if (menuHost != null) {
-            if (open && anchorBounds.width > 0 && anchorBounds.height > 0 &&
-                (menuHost.currentRequest?.id != menuId || menuHost.currentRequest?.items !== menuItems)) {
-                menuHost.showMenu(
-                    LiquidGlassMenuRequest(
-                        id = menuId,
-                        anchorBounds = anchorBounds,
-                        triggerLabel = currentOpt.label,
-                        triggerIcon = Icons.Default.UnfoldMore,
-                        items = menuItems,
-                        onDismiss = { open = false }
-                    )
+    LaunchedEffect(open, anchorBounds, popupAnchorBounds, menuItems, currentOpt.label, externalMenuHost) {
+        val effectiveBounds = if (externalMenuHost == null) {
+            popupAnchorBounds.takeIf { it.width > 0 && it.height > 0 } ?: anchorBounds
+        } else {
+            anchorBounds
+        }
+        if (open && effectiveBounds.width > 0 && effectiveBounds.height > 0 &&
+            (menuHost.currentRequest?.id != menuId || menuHost.currentRequest?.items !== menuItems)
+        ) {
+            menuHost.showMenu(
+                LiquidGlassMenuRequest(
+                    id = menuId,
+                    anchorBounds = effectiveBounds,
+                    triggerLabel = currentOpt.label,
+                    triggerIcon = Icons.Default.UnfoldMore,
+                    items = menuItems,
+                    onDismiss = { open = false },
+                    restoreTriggerFocus = { restoreFocus = true }
                 )
-            } else if (!open && menuHost.currentRequest?.id == menuId) {
-                menuHost.dismissMenu(menuId)
-            }
+            )
+        } else if (!open && menuHost.currentRequest?.id == menuId) {
+            menuHost.dismissMenu(menuId)
         }
     }
 
     androidx.compose.runtime.DisposableEffect(menuId, menuHost) {
         onDispose {
-            menuHost?.dismissMenu(menuId)
+            menuHost.dismissMenu(menuId, restoreFocus = false)
         }
     }
 
-    val effectiveBlurDp = (4.5f * settings.glassBlurIntensity).coerceIn(2f, 14f).dp
+    val effectiveBlurDp = if (settings.reduceTransparency) 20.dp else (4.5f * settings.glassBlurIntensity).coerceIn(2f, 14f).dp
     val refractionMult = if (!settings.reduceTransparency && settings.enableLensRefraction) settings.glassIntensity.coerceIn(0.7f, 2.2f) else 0f
     val chromaticAberration = !settings.reduceTransparency && settings.enableChromaticAberration
-    val glassAlpha = if (settings.reduceTransparency) 1f else
-        ((if (isLight) 0.24f else 0.28f) * settings.glassOpacity).coerceIn(0.10f, 0.65f)
+    val glassAlpha = ((if (isLight) 0.24f else 0.28f) * settings.glassOpacity).coerceIn(0.10f, 0.65f)
     val baseSurfaceColor = if (isLight) Color.White.copy(alpha = glassAlpha) else Color(0xFF16161C).copy(alpha = glassAlpha)
     val activeAccent = if (isLight && s.accentColor == Color.White) s.textPrimary else s.accentColor
 
@@ -2260,6 +2294,32 @@ fun <T> AppleMenuPicker(
         return anchorBounds
     }
 
+    fun computeWindowAnchorBounds(): IntRect {
+        val coords = triggerCoords
+        if (coords != null && coords.isAttached) {
+            val pos = coords.positionInWindow()
+            val sz = coords.size
+            return IntRect(
+                left = pos.x.roundToInt(),
+                top = pos.y.roundToInt(),
+                right = (pos.x + sz.width).roundToInt(),
+                bottom = (pos.y + sz.height).roundToInt()
+            )
+        }
+        return popupAnchorBounds
+    }
+
+    fun showPickerMenu() {
+        val bounds = if (externalMenuHost == null) computeWindowAnchorBounds() else computeAnchorBounds()
+        if (bounds.width <= 0 || bounds.height <= 0) return
+        if (externalMenuHost == null) popupAnchorBounds = bounds else anchorBounds = bounds
+        open = true
+        menuHost.showMenu(LiquidGlassMenuRequest(
+            id = menuId, anchorBounds = bounds, triggerLabel = currentOpt.label, items = menuItems,
+            onDismiss = { open = false }, restoreTriggerFocus = { restoreFocus = true }
+        ))
+    }
+
     Box(
         modifier = modifier.onGloballyPositioned { coords ->
             triggerCoords = coords
@@ -2267,24 +2327,41 @@ fun <T> AppleMenuPicker(
                 val newBounds = computeAnchorBounds()
                 if (anchorBounds != newBounds) {
                     anchorBounds = newBounds
-                    menuHost?.updateAnchorBounds(menuId, newBounds)
+                    externalMenuHost?.updateAnchorBounds(menuId, newBounds)
                 }
             }
         }
     ) {
-        Row(
+        Box(
             modifier = Modifier
+                .then(if (sectionLabel == null) Modifier else Modifier
+                    .testTag("adaptive_section_button")
+                    .semantics {
+                        contentDescription = sectionLabel
+                        stateDescription = currentOpt.label
+                    })
                 .heightIn(min = 48.dp)
-                .graphicsLayer {
-                    // Cross-morph progressivo com a gota do LiquidGlassMenuOverlayHost:
-                    // Ao fechar, o botão reaparece suavemente enquanto a gota se funde nele, sem nunca piscar!
-                    alpha = triggerMorphAlpha()
-                }
-                .drawBackdrop(
+                .then(if (open) Modifier.clearAndSetSemantics {} else Modifier)
+                .trackMenuPress(menuHost, menuId) { pickerLightOrigin = it }
+                .focusRequester(triggerFocus)
+                .combinedClickable(
+                    interactionSource = pickerInteractions,
+                    indication = null,
+                    role = androidx.compose.ui.semantics.Role.Button,
+                    onLongClickLabel = "Mostrar opções",
+                    onLongClick = ::showPickerMenu,
+                    onClick = { if (open) menuHost.dismissMenu(menuId) else showPickerMenu() }
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            Box(Modifier.matchParentSize()
+                .graphicsLayer { alpha = triggerMorphAlpha() }
+                .then(if (settings.reduceTransparency) Modifier.background(LocalIOS27Theme.current.bgSecondary, ContinuousCapsule) else Modifier.drawBackdrop(
                     backdrop = backdrop,
                     shape = { ContinuousCapsule },
                     highlight = {
-                        Highlight.Default.copy(
+                        adaptiveGlassHighlight(
+                            isLight = isLight,
                             alpha = (if (isLight) 0.80f else 0.64f) * triggerMorphAlpha()
                         )
                     },
@@ -2302,11 +2379,13 @@ fun <T> AppleMenuPicker(
                         )
                     },
                     effects = {
-                        if (!settings.reduceTransparency) {
-                            vibrancy()
-                        }
+                        appleGlassColorControls(
+                            isLight = isLight,
+                            isFrosted = settings.glassVariant == "frosted",
+                            reduceTransparency = settings.reduceTransparency
+                        )
                         val blurPx = effectiveBlurDp.toPx()
-                        if (!settings.reduceTransparency && blurPx >= 1f && !blurPx.isNaN()) {
+                        if (blurPx >= 1f && !blurPx.isNaN()) {
                             blur(blurPx)
                         }
                         if (refractionMult > 0f && size.isSpecified && size.width > 4f && size.height > 4f) {
@@ -2325,15 +2404,15 @@ fun <T> AppleMenuPicker(
                             val width = size.width
                             val height = size.height
                             val progress = pickerPressProgress
-                            val scale = lerp(1f, 1f + 5f.dp.toPx() / height, progress) * triggerMorphScale()
+                            val scale = if (motion.reduced) 1f else lerp(1f, 1f + 5f.dp.toPx() / height, progress) * triggerMorphScale()
 
                             val maxOffset = size.minDimension
                             val initialDerivative = 0.055f
-                            val offset = triggerHighlight.offset
+                            val offset = if (!motion.reduced && progress > 0f) pickerLightOrigin - Offset(width / 2f, height / 2f) else Offset.Zero
                             translationX = maxOffset * tanh(initialDerivative * offset.x / maxOffset)
                             translationY = maxOffset * tanh(initialDerivative * offset.y / maxOffset)
 
-                            val maxDragScale = 6f.dp.toPx() / height
+                            val maxDragScale = if (motion.reduced) 0f else 6f.dp.toPx() / height
                             val offsetAngle = atan2(offset.y, offset.x)
                             scaleX =
                                 scale +
@@ -2348,73 +2427,33 @@ fun <T> AppleMenuPicker(
                     onDrawSurface = {
                         drawRect(baseSurfaceColor)
                     }
+                ))
+            )
+            Row(
+                Modifier.graphicsLayer { alpha = triggerMorphAlpha() }.padding(horizontal = 13.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Text(
+                    text = if (showSectionLabel && sectionLabel != null) "$sectionLabel · ${currentOpt.label}" else currentOpt.label,
+                    modifier = if (sectionLabel == null) Modifier else Modifier.weight(1f, fill = false),
+                    fontSize = if (sectionLabel == null) 12.sp else 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (open) activeAccent else s.textPrimary,
+                    maxLines = if (sectionLabel == null) 1 else 2
                 )
-                // Press animation is driven by the clickable interaction source.
-                // SORT_PICKER_SINGLE_TOUCH_HANDLER: clickable owns touch; no competing decorative gesture
-                .pointerInput(Unit) {
-                    awaitEachGesture {
-                        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                        pickerLightOrigin = down.position
-                        while (true) {
-                            val event = awaitPointerEvent(PointerEventPass.Initial)
-                            event.changes.firstOrNull()?.let { pickerLightOrigin = it.position }
-                            if (event.changes.none { it.pressed }) break
-                        }
-                    }
-                }
-                // PICKER_STABLE_PRESS_COLOR_V10: retain the resting surface color while held.
-                .clip(ContinuousCapsule)
-                .clickable(
-                    interactionSource = pickerInteractions,
-                    indication = null
-                ) {
-                    val nextOpen = !(if (menuHost != null) menuHost.currentRequest?.id == menuId else open)
-                    if (nextOpen) {
-                        anchorBounds = computeAnchorBounds()
-                    }
-                    open = nextOpen
-                    if (menuHost != null) {
-                        val activeBounds = anchorBounds
-                        if (nextOpen && activeBounds.width > 0 && activeBounds.height > 0) {
-                            // Dispara no mesmo frame do clique para zero atraso na abertura!
-                            menuHost.showMenu(
-                                LiquidGlassMenuRequest(
-                                    id = menuId,
-                                    anchorBounds = activeBounds,
-                                    triggerLabel = currentOpt.label,
-                                    triggerIcon = Icons.Default.UnfoldMore,
-                                    items = menuItems,
-                                    onDismiss = { open = false }
-                                )
-                            )
-                        } else if (!nextOpen) {
-                            menuHost.dismissMenu(menuId)
-                        }
-                    }
-                }
-                .padding(horizontal = 13.dp, vertical = 7.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp)
-        ) {
-            Text(
-                text = currentOpt.label,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = if (open) activeAccent else s.textPrimary,
-                maxLines = 1
-            )
-            Icon(
-                imageVector = Icons.Default.UnfoldMore,
-                contentDescription = null,
-                tint = (if (open) activeAccent else s.textPrimary).copy(alpha = 0.85f),
-                modifier = Modifier.size(14.dp)
-            )
+                Icon(
+                    imageVector = Icons.Default.UnfoldMore,
+                    contentDescription = null,
+                    tint = (if (open) activeAccent else s.textPrimary).copy(alpha = 0.85f),
+                    modifier = Modifier.size(14.dp)
+                )
+            }
         }
 
-        // Fallback seguro caso LocalLiquidGlassMenuHost não esteja presente em um Preview isolado
-        if (open && menuHost == null) {
-            val popoverShape = remember { RoundedCornerShape(24.dp) }
-            val positionProvider = remember(density) {
+        // Self-hosted RetainedGlassMenu overlay inside a full-window transparent Popup when no ancestor host exists.
+        if (externalMenuHost == null && (open || localFallbackHost.currentRequest != null || localFallbackHost.morphingMenuId != null)) {
+            val fullWindowProvider = remember {
                 object : PopupPositionProvider {
                     override fun calculatePosition(
                         anchorBounds: IntRect,
@@ -2422,88 +2461,40 @@ fun <T> AppleMenuPicker(
                         layoutDirection: LayoutDirection,
                         popupContentSize: IntSize
                     ): IntOffset {
-                        val marginPx = with(density) { 8.dp.roundToPx() }
-                        val minEdgeMargin = with(density) { 12.dp.roundToPx() }
-                        val targetX = anchorBounds.right - popupContentSize.width
-                        val maxX = (windowSize.width - popupContentSize.width - minEdgeMargin).coerceAtLeast(minEdgeMargin)
-                        val x = targetX.coerceIn(minEdgeMargin, maxX)
-                        val y = anchorBounds.bottom + marginPx
-                        return IntOffset(x, y)
+                        if (popupAnchorBounds != anchorBounds) {
+                            popupAnchorBounds = anchorBounds
+                            localFallbackHost.updateAnchorBounds(menuId, anchorBounds)
+                        }
+                        return IntOffset.Zero
                     }
                 }
             }
-
+            val fallbackBackdrop = rememberCanvasBackdrop {
+                val wash = if (isLight) Color.White.copy(alpha = 0.14f) else Color(0xFF1E1E26).copy(alpha = 0.24f)
+                drawRect(wash)
+                drawRect(
+                    Brush.verticalGradient(
+                        listOf(
+                            s.accentColor.copy(alpha = if (isLight) 0.05f else 0.08f),
+                            Color.Transparent
+                        )
+                    )
+                )
+            }
             Popup(
-                popupPositionProvider = positionProvider,
-                onDismissRequest = { open = false },
-                properties = PopupProperties(focusable = true)
+                popupPositionProvider = fullWindowProvider,
+                onDismissRequest = {
+                    open = false
+                    localFallbackHost.dismissMenu(menuId)
+                },
+                properties = PopupProperties(focusable = true, clippingEnabled = false)
             ) {
-                Box(
-                    modifier = Modifier
-                        .shadow(
-                            shape = { popoverShape },
-                            shadow = {
-                                Shadow(
-                                    radius = 22.dp,
-                                    offset = DpOffset(0.dp, 8.dp),
-                                    color = Color.Black.copy(alpha = if (isLight) 0.18f else 0.40f)
-                                )
-                            }
-                        )
-                        .highlight(
-                            shape = { popoverShape },
-                            highlight = { Highlight.Default }
-                        )
-                        .clip(popoverShape)
-                        .background(baseSurfaceColor)
-                        .width(238.dp)
-                        .padding(vertical = 6.dp)
-                ) {
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        options.forEach { opt ->
-                            val active = opt.value == value
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable {
-                                        onChange(opt.value)
-                                        open = false
-                                    }
-                                    .padding(horizontal = 14.dp, vertical = 11.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                Box(
-                                    modifier = Modifier.width(18.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    if (active) {
-                                        Icon(
-                                            imageVector = Icons.Default.Check,
-                                            contentDescription = null,
-                                            tint = activeAccent,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                    }
-                                }
-                                Text(
-                                    text = opt.label,
-                                    fontSize = 13.5.sp,
-                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                                    color = if (active) activeAccent else s.textPrimary,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                if (opt.icon != null) {
-                                    Icon(
-                                        imageVector = opt.icon,
-                                        contentDescription = null,
-                                        tint = if (active) activeAccent else s.textSecondary,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                }
-                            }
-                        }
-                    }
+                Box(Modifier.fillMaxSize()) {
+                    LiquidGlassMenuOverlayHost(
+                        state = localFallbackHost,
+                        backdrop = fallbackBackdrop,
+                        modifier = Modifier.fillMaxSize()
+                    )
                 }
             }
         }
@@ -2520,21 +2511,40 @@ fun AppleTextField(
     placeholder: String,
     leadingIcon: ImageVector? = null,
     useContentMaterial: Boolean = false,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    usePlaceholderAsLabel: Boolean = false,
+    capsuleSearch: Boolean = false,
+    enabled: Boolean = true,
+    singleLine: Boolean = true,
+    minLines: Int = 1,
+    maxLines: Int = if (singleLine) 1 else 6,
+    visualTransformation: VisualTransformation = VisualTransformation.None,
+    keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
+    keyboardActions: KeyboardActions = KeyboardActions.Default,
+    trailingContent: (@Composable () -> Unit)? = null,
+    label: String? = null,
+    fieldModifier: Modifier = Modifier
 ) {
     val mat = LocalAppleMaterials.current
+    val theme = LocalIOS27Theme.current
+    val opaque = com.example.ui.theme.LocalAppSettings.current.reduceTransparency
     var focused by remember { mutableStateOf(false) }
-    val shape = RoundedCornerShape(12.dp)
+    val shape = if (capsuleSearch) com.kyant.shapes.ContinuousCapsule else RoundedCornerShape(12.dp)
+    val contentAlpha = if (enabled) 1f else 0.55f
 
     Row(
         modifier = modifier
             .fillMaxWidth()
             .then(
-                if (useContentMaterial) Modifier.contentMaterialSurface(shape = shape, elevation = 4.dp)
+                if (capsuleSearch) Modifier.background(
+                    if (opaque) theme.bgSecondary else theme.textPrimary.copy(alpha = .09f),
+                    shape
+                )
+                else if (useContentMaterial) Modifier.contentMaterialSurface(shape = shape, elevation = 4.dp)
                 else Modifier.inputWellSurface(shape = shape)
             )
             .then(
-                if (focused) Modifier.border(2.dp, mat.scheme.accentColor, shape)
+                if (focused && enabled) Modifier.border(2.dp, mat.scheme.accentColor, shape)
                 else Modifier
             )
             .heightIn(min = 48.dp)
@@ -2542,49 +2552,79 @@ fun AppleTextField(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        if (leadingIcon != null) {
+        val fieldIcon = if (capsuleSearch) LucideIcons.Search else leadingIcon
+        if (fieldIcon != null) {
             Icon(
-                imageVector = leadingIcon,
+                imageVector = fieldIcon,
                 contentDescription = null,
-                tint = if (focused) mat.scheme.accentColor else mat.scheme.textSecondary,
-                modifier = Modifier.size(16.dp)
+                tint = (if (focused && enabled) mat.scheme.accentColor else mat.scheme.textSecondary).copy(alpha = contentAlpha),
+                modifier = Modifier.size(if (capsuleSearch) 19.dp else 16.dp)
             )
         }
 
-        Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-            if (value.isEmpty()) {
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .then(if (label != null) Modifier.semantics(mergeDescendants = true) {} else Modifier)
+                .then(if (label != null) Modifier.padding(top = 6.dp) else Modifier),
+            verticalArrangement = Arrangement.Center
+        ) {
+            if (label != null) {
                 Text(
-                    text = placeholder,
-                    fontSize = 13.sp,
-                    color = mat.scheme.textTertiary,
+                    text = label,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = (if (focused && enabled) mat.scheme.accentColor else mat.scheme.textSecondary).copy(alpha = contentAlpha),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            BasicTextField(
-                value = value,
-                onValueChange = onChange,
-                singleLine = true,
-                textStyle = TextStyle(
-                    fontFamily = PlusJakartaSansFamily,
-                    fontSize = 13.5.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = mat.scheme.textPrimary
-                ),
-                cursorBrush = SolidColor(mat.scheme.accentColor),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 10.dp)
-                    .onFocusChanged { focused = it.isFocused }
-            )
+            Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterStart) {
+                if (value.isEmpty() && placeholder.isNotEmpty()) {
+                    Text(
+                        text = placeholder,
+                        modifier = if (usePlaceholderAsLabel || label != null) Modifier.clearAndSetSemantics {} else Modifier,
+                        fontSize = if (capsuleSearch) 17.sp else 13.sp,
+                        fontFamily = if (capsuleSearch) androidx.compose.ui.text.font.FontFamily.SansSerif else null,
+                        color = (if (capsuleSearch) mat.scheme.textSecondary else mat.scheme.textTertiary).copy(alpha = contentAlpha),
+                        maxLines = if (singleLine) 1 else maxLines,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                BasicTextField(
+                    value = value,
+                    onValueChange = onChange,
+                    enabled = enabled,
+                    singleLine = singleLine,
+                    minLines = if (singleLine) 1 else minLines,
+                    maxLines = if (singleLine) 1 else maxLines,
+                    visualTransformation = visualTransformation,
+                    keyboardOptions = keyboardOptions,
+                    keyboardActions = keyboardActions,
+                    textStyle = TextStyle(
+                        fontFamily = if (capsuleSearch) androidx.compose.ui.text.font.FontFamily.SansSerif else PlusJakartaSansFamily,
+                        fontSize = if (capsuleSearch) 17.sp else 13.5.sp,
+                        fontWeight = if (capsuleSearch) FontWeight.Normal else FontWeight.Medium,
+                        color = mat.scheme.textPrimary.copy(alpha = contentAlpha)
+                    ),
+                    cursorBrush = SolidColor(mat.scheme.accentColor),
+                    modifier = fieldModifier
+                        .fillMaxWidth()
+                        .padding(top = if (label != null) 2.dp else 10.dp, bottom = 10.dp)
+                        .onFocusChanged { focused = it.isFocused }
+                        .then(if (usePlaceholderAsLabel || capsuleSearch) Modifier.semantics { contentDescription = placeholder } else Modifier)
+                )
+            }
         }
 
-        if (value.isNotEmpty()) {
+        if (trailingContent != null) {
+            trailingContent()
+        } else if (enabled && value.isNotEmpty()) {
             Box(
                 modifier = Modifier
                     .size(48.dp)
                     .clip(CircleShape)
-                    .clickable { onChange("") }
+                    .clickable(role = androidx.compose.ui.semantics.Role.Button) { onChange("") }
                     .padding(end = 12.dp),
                 contentAlignment = Alignment.CenterEnd
             ) {
@@ -3007,5 +3047,337 @@ fun AppleCapsuleButton(
             color = if (prominent) s.accentText else s.textPrimary,
             maxLines = 1
         )
+    }
+}
+
+/**
+ * Container de diálogo Apple Liquid Glass (`DialogContent` do Kyant0/AndroidLiquidGlass):
+ * - Cantos contínuos G2 (`ContinuousRoundedRectangle(cornerRadius)`)
+ * - Pipeline `appleGlassColorControls` -> `blur(Clamp)` -> `lens` + `Highlight.Plain`
+ * - Material Regular legível para texto de alerta (`0.78f`–`0.80f`, ou `0.96f` em `reduceTransparency`).
+ */
+@Composable
+fun LiquidGlassDialogContent(
+    backdrop: Backdrop,
+    modifier: Modifier = Modifier,
+    cornerRadius: Dp = 32.dp,
+    surface: Color = Color.Unspecified,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    val theme = LocalIOS27Theme.current
+    val settings = com.example.ui.theme.LocalAppSettings.current
+    val motion = com.example.ui.theme.LocalAppMotion.current
+    val isLight = !LocalIsDarkTheme.current
+    val dialogShape = remember(cornerRadius) { ContinuousRoundedRectangle(cornerRadius) }
+    val surfaceColor = when {
+        surface != Color.Unspecified -> surface.copy(
+            alpha = if (settings.reduceTransparency) 1f else if (isLight) 0.78f else 0.80f
+        )
+        settings.reduceTransparency -> theme.bgSecondary.copy(alpha = 0.96f)
+        isLight -> Color.White.copy(alpha = 0.78f)
+        else -> Color(0xFF18181E).copy(alpha = 0.80f)
+    }
+
+    Column(
+        modifier = modifier
+            .then(
+                if (settings.reduceTransparency) {
+                    Modifier
+                        .clip(dialogShape)
+                        .background(surfaceColor, dialogShape)
+                } else {
+                    Modifier.drawBackdrop(
+                        backdrop = backdrop,
+                        shape = { dialogShape },
+                        highlight = {
+                            com.kyant.backdrop.highlight.Highlight(
+                                width = 0.75.dp,
+                                alpha = if (isLight) 0.55f else 0.42f,
+                                style = com.kyant.backdrop.highlight.HighlightStyle.Plain(
+                                    color = if (isLight) Color.Black.copy(alpha = 0.14f) else Color.White.copy(alpha = 0.36f),
+                                    blendMode = if (isLight) BlendMode.SrcOver else BlendMode.Plus
+                                )
+                            )
+                        },
+                        shadow = {
+                            Shadow(
+                                radius = 28.dp,
+                                offset = DpOffset(0.dp, 12.dp),
+                                color = Color.Black.copy(alpha = if (isLight) 0.18f else 0.40f)
+                            )
+                        },
+                        innerShadow = {
+                            InnerShadow(
+                                radius = 6.dp,
+                                alpha = if (isLight) 0.12f else 0.22f
+                            )
+                        },
+                        effects = {
+                            appleGlassColorControls(
+                                isLight = isLight,
+                                isFrosted = settings.glassVariant == "frosted",
+                                reduceTransparency = settings.reduceTransparency
+                            )
+                            val blurPx = (14f * settings.glassBlurIntensity).coerceIn(8f, 24f).dp.toPx()
+                            if (blurPx >= 1f && !blurPx.isNaN()) {
+                                blur(blurPx, androidx.compose.ui.graphics.TileMode.Clamp)
+                            }
+                            if (settings.enableLensRefraction &&
+                                !motion.reduced &&
+                                size.isSpecified &&
+                                size.width > 4f &&
+                                size.height > 4f
+                            ) {
+                                val maxH = min(size.width, size.height) * 0.40f
+                                val rHeight = 16.dp.toPx().coerceAtMost(maxH)
+                                val rAmount = 28.dp.toPx()
+                                if (rHeight >= 1f && rAmount >= 1f) {
+                                    lens(
+                                        refractionHeight = rHeight,
+                                        refractionAmount = rAmount,
+                                        depthEffect = true,
+                                        chromaticAberration = settings.enableChromaticAberration
+                                    )
+                                }
+                            }
+                        },
+                        onDrawSurface = {
+                            drawRect(surfaceColor)
+                        }
+                    )
+                }
+            )
+            .padding(24.dp),
+        content = content
+    )
+}
+
+/**
+ * Botão de ação padrão HIG para [LiquidGlassDialog] (pílula `>= 44.dp`, destaque ou destrutivo vermelho iOS).
+ */
+@Composable
+fun LiquidGlassDialogAction(
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    prominent: Boolean = false,
+    destructive: Boolean = false,
+    enabled: Boolean = true
+) {
+    val theme = LocalIOS27Theme.current
+    val isLight = !LocalIsDarkTheme.current
+    val destructiveRed = higDestructiveRed(isLight)
+    val baseFill = when {
+        destructive -> destructiveRed.copy(alpha = 0.94f)
+        prominent -> theme.accent.copy(alpha = 0.94f)
+        isLight -> Color.Black.copy(alpha = 0.06f)
+        else -> Color.White.copy(alpha = 0.12f)
+    }
+    val fillColor = baseFill.copy(alpha = baseFill.alpha * (if (enabled) 1f else 0.45f))
+
+    val textColor = when {
+        destructive -> Color.White
+        prominent -> if (theme.accent.luminance() > 0.58f) Color(0xFF141418) else Color.White
+        else -> theme.textPrimary
+    }.copy(alpha = if (enabled) 1f else 0.50f)
+
+    Box(
+        modifier = modifier
+            .defaultMinSize(minWidth = 88.dp, minHeight = 44.dp)
+            .clip(ContinuousCapsule)
+            .background(fillColor, ContinuousCapsule)
+            .clickable(
+                enabled = enabled,
+                role = androidx.compose.ui.semantics.Role.Button,
+                onClick = onClick
+            )
+            .padding(horizontal = 18.dp, vertical = 10.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            fontSize = 15.sp,
+            fontWeight = if (prominent || destructive) FontWeight.SemiBold else FontWeight.Medium,
+            color = textColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+/**
+ * Drop-in Apple Liquid Glass Dialog (`alerts.md` + `DialogContent` pattern):
+ * - Usa `rememberCanvasBackdrop` atmosférico em janelas `Dialog` separadas (já que `LayerBackdrop`
+ *   ignora raízes de janela distintas) e respeita `LocalDensity`, `ReduceTransparency` e `ReduceMotion`.
+ * - Ordem HIG de botões: cancelar à esquerda e confirmar à direita (ou empilhados em `fontScale > 1.25f`).
+ */
+@Composable
+fun LiquidGlassDialog(
+    onDismissRequest: () -> Unit,
+    title: @Composable () -> Unit,
+    confirmButton: @Composable () -> Unit,
+    modifier: Modifier = Modifier,
+    dismissButton: (@Composable () -> Unit)? = null,
+    icon: (@Composable () -> Unit)? = null,
+    text: (@Composable () -> Unit)? = null,
+    backdrop: Backdrop? = LocalLiquidGlassBackdrop.current,
+    cornerRadius: Dp = 32.dp,
+    dismissOnBackPress: Boolean = true,
+    dismissOnClickOutside: Boolean = true,
+    content: (@Composable ColumnScope.() -> Unit)? = null
+) {
+    val parentDensity = LocalDensity.current
+    val theme = LocalIOS27Theme.current
+    val isLight = !LocalIsDarkTheme.current
+    val motion = com.example.ui.theme.LocalAppMotion.current
+
+    Dialog(
+        onDismissRequest = onDismissRequest,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
+            dismissOnBackPress = dismissOnBackPress,
+            dismissOnClickOutside = dismissOnClickOutside
+        )
+    ) {
+        CompositionLocalProvider(LocalDensity provides parentDensity) {
+            FullScreenDialogWindow(lightStatusBar = isLight)
+            var appeared by remember { mutableStateOf(motion.reduced) }
+            LaunchedEffect(Unit) { appeared = true }
+            val progress by animateFloatAsState(
+                targetValue = if (appeared) 1f else 0f,
+                animationSpec = if (motion.reduced) motion.tween(0) else motion.spring(dampingRatio = 0.86f, stiffness = 520f),
+                label = "liquidGlassDialogEnter"
+            )
+            val ambientBackdrop = rememberCanvasBackdrop {
+                val topColor = if (isLight) theme.bgPrimary else theme.bgSecondary
+                val bottomColor = if (isLight) theme.bgSecondary else theme.bgPrimary
+                drawRect(Brush.verticalGradient(listOf(topColor, bottomColor)))
+                drawCircle(
+                    color = theme.accent.copy(alpha = if (isLight) 0.14f else 0.18f),
+                    radius = size.maxDimension * 0.55f,
+                    center = Offset(size.width * 0.28f, size.height * 0.22f)
+                )
+                drawCircle(
+                    color = theme.accentSecondary.copy(alpha = if (isLight) 0.10f else 0.14f),
+                    radius = size.maxDimension * 0.45f,
+                    center = Offset(size.width * 0.78f, size.height * 0.78f)
+                )
+            }
+            val effectiveBackdrop = if (backdrop == null || backdrop === emptyBackdrop() || backdrop.isCoordinatesDependent) {
+                ambientBackdrop
+            } else {
+                backdrop
+            }
+
+            Box(
+                modifier = Modifier.fillMaxSize(),
+                contentAlignment = Alignment.Center
+            ) {
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .background(Color.Black.copy(alpha = (if (isLight) 0.28f else 0.44f) * progress))
+                        .then(
+                            if (dismissOnClickOutside) {
+                                Modifier.clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null,
+                                    onClick = onDismissRequest
+                                )
+                            } else {
+                                Modifier
+                            }
+                        )
+                )
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .imePadding(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    LiquidGlassDialogContent(
+                        backdrop = effectiveBackdrop,
+                        cornerRadius = cornerRadius,
+                        modifier = modifier
+                            .padding(horizontal = 24.dp)
+                            .widthIn(min = 280.dp, max = 420.dp)
+                            .graphicsLayer {
+                                val s = lerp(0.92f, 1f, progress)
+                                scaleX = s
+                                scaleY = s
+                                alpha = progress.coerceIn(0f, 1f)
+                            }
+                            .pointerInput(Unit) {
+                                detectTapGestures { }
+                            }
+                    ) {
+                    if (icon != null) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 12.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            androidx.compose.runtime.CompositionLocalProvider(
+                                androidx.compose.material3.LocalContentColor provides theme.accent
+                            ) {
+                                icon()
+                            }
+                        }
+                    }
+                    androidx.compose.material3.ProvideTextStyle(
+                        value = androidx.compose.material3.MaterialTheme.typography.titleMedium.copy(
+                            color = theme.textPrimary,
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    ) {
+                        Box(modifier = Modifier.fillMaxWidth()) {
+                            title()
+                        }
+                    }
+                    if (text != null) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        androidx.compose.material3.ProvideTextStyle(
+                            value = androidx.compose.material3.MaterialTheme.typography.bodyMedium.copy(
+                                color = theme.textSecondary,
+                                fontSize = 14.5.sp
+                            )
+                        ) {
+                            Box(modifier = Modifier.fillMaxWidth()) {
+                                text()
+                            }
+                        }
+                    }
+                    if (content != null) {
+                        Spacer(modifier = Modifier.height(14.dp))
+                        content()
+                    }
+                    Spacer(modifier = Modifier.height(20.dp))
+                    if (parentDensity.fontScale > 1.25f && dismissButton != null) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalAlignment = Alignment.End
+                        ) {
+                            confirmButton()
+                            dismissButton()
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            dismissButton?.invoke()
+                            confirmButton()
+                        }
+                    }
+                    }
+                }
+            }
+        }
     }
 }

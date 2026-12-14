@@ -76,16 +76,13 @@ class ProfileDiscoveryRegressionTest {
         assertEquals(owned.currentPage, editable.currentPage); assertEquals(owned.tags, editable.tags)
         assertEquals(catalog.coverUrl, editable.coverUrl)
     }
-
-    @Test fun editingPrefersExactEditionOverEarlierSameTitleEntry() {
-        val other = ComicEntry("local-first", "edition-first", "Mesmo título", authors = "Autora", publisher = "Editora", rating = 2f)
-        val target = other.copy(id = "local-second", externalId = "edition-second", rating = 5f)
-        val catalog = target.copy(id = "catalog-second", rating = 0f)
-
-        val editable = catalogEntryForEditing(catalog, listOf(other, target))!!
-
-        assertEquals(target.id, editable.id)
-        assertEquals(target.rating, editable.rating)
+    @Test fun editingMatchesTheSelectedEditionBeforeAnySameTitleEntry() {
+        val owned = ComicEntry("local-a", "cv-a", "Mesma obra", authors = "", publisher = "", currentPage = 40)
+        val otherEdition = owned.copy(id = "local-b", externalId = "cv-b", currentPage = 16)
+        val catalog = otherEdition.copy(id = "catalog-b", currentPage = 0)
+        val library = listOf(owned, otherEdition)
+        assertEquals(otherEdition, catalogEntryForEditing(catalog, library))
+        assertEquals(null, catalogEntryForEditing(catalog.copy(id = "catalog-c", externalId = "cv-c"), library))
     }
     @Test fun paginatedCatalogDeduplicatesAcrossProvidersAndBoundsVisibleWindow() {
         val window = CatalogWindow()
@@ -96,5 +93,27 @@ class ProfileDiscoveryRegressionTest {
         repeat(50) { page -> window.accept(MultiApiSearchEngine.CatalogPage((0..11).map { i -> ComicEntry("$page-$i", "", "Obra $page número $i", authors = "Autor $page", publisher = "Editora") }, true)) }
         assertTrue(window.items.size <= 396)
         assertEquals(window.items.size, window.items.map { it.id }.distinct().size)
+    }
+    @Test fun partialCatalogPageRetainsItemsAndRetriesTheSameCursor() {
+        val window = CatalogWindow()
+        val supplemental = ComicEntry("extra", "", "Edição extra", authors = "", publisher = "")
+        repeat(2) {
+            window.accept(MultiApiSearchEngine.CatalogPage(listOf(supplemental), false, primaryAnswered = false))
+        }
+        assertEquals(listOf(supplemental), window.items)
+        assertEquals(0, window.nextPage)
+        assertTrue(window.hasMore)
+        assertTrue(window.retryPending)
+        assertFalse(window.autoLoad)
+
+        window.accept(MultiApiSearchEngine.CatalogPage(emptyList(), true))
+        window.accept(MultiApiSearchEngine.CatalogPage(emptyList(), true))
+        window.accept(MultiApiSearchEngine.CatalogPage(emptyList(), false, primaryAnswered = false))
+        assertEquals(2, window.nextPage)
+        assertTrue(window.hasMore)
+        window.accept(MultiApiSearchEngine.CatalogPage(emptyList(), false))
+        assertEquals(3, window.nextPage)
+        assertFalse(window.hasMore)
+        assertFalse(window.retryPending)
     }
 }

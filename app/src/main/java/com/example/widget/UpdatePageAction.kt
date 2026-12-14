@@ -25,10 +25,9 @@ import androidx.glance.appwidget.updateAll
 import androidx.glance.state.PreferencesGlanceStateDefinition
 import com.example.MainActivity
 import com.example.data.MultiApiSearchEngine
-import com.example.data.QuadrinheiroCloudRepository
+import com.example.data.QuadrinheiroSyncWorker
 import com.example.data.SafeStorage
 import com.example.model.ComicEntry
-import com.example.model.ReadingStatus
 import com.example.ui.theme.AppTheme
 import com.example.ui.theme.getIOS27ThemeColors
 import kotlinx.coroutines.CoroutineScope
@@ -214,70 +213,22 @@ class UpdatePageAction : ActionCallback {
             expectedOwnerUid: String? = null
         ): ComicEntry? = withContext(Dispatchers.IO) {
             val appCtx = context.applicationContext
-            if(!com.example.data.OnlineSession.isConnected(appCtx))return@withContext null
-            if(com.example.data.CloudCacheRecovery.isRepairInProgress(appCtx))return@withContext null
+            if (com.example.data.CloudCacheRecovery.isRepairInProgress(appCtx)) return@withContext null
             val storage = SafeStorage(appCtx)
+            val revision = storage.currentAuthRevision()
             val sessionSnapshot = storage.loadWidgetSessionSnapshot()
             val ownerUid = sessionSnapshot.ownerUid ?: return@withContext null
             if (expectedOwnerUid != null && expectedOwnerUid != ownerUid) return@withContext null
-            val stored = sessionSnapshot.state
-            val comics = stored.comics
-            if (comics.isEmpty()) return@withContext null
-
-            val targetComic = (if (!comicId.isNullOrBlank()) comics.firstOrNull { it.id == comicId }
-                else com.example.model.activeReadingComic(comics, stored.profile.activeReadingComicId))
-                ?: return@withContext null
-
-            if(targetComic.pageCount<=0)return@withContext null
-            val totalPages = targetComic.pageCount.coerceAtLeast(1)
-            val nextPage = (targetComic.currentPage + delta).coerceIn(0, totalPages)
-            val nextStatus = when {
-                nextPage >= totalPages -> ReadingStatus.READ
-                nextPage > 0 -> ReadingStatus.READING
-                else -> targetComic.status
-            }
-            val nowMs = System.currentTimeMillis()
-
-            var updatedEntry: ComicEntry? = null
-            val updatedList = comics.map { entry ->
-                if (entry.id == targetComic.id) {
-                    entry.copy(
-                        currentPage = nextPage,
-                        status = nextStatus,
-                        updatedAt = nowMs,
-                        isDirty = true
-                    ).also { updatedEntry = it }
-                } else {
-                    entry
-                }
-            }
-
-            if (storage.loadAuthSession()?.uid != ownerUid) return@withContext null
-            storage.saveState(
-                comics = updatedList,
-                profile = stored.profile,
-                settings = stored.settings,
-                ownerUid = ownerUid
-            )
-
-            // Atualiza imediatamente a revisão em memória e notifica o ViewModel se o app estiver aberto
+            val targetId = comicId?.takeIf { it.isNotBlank() }
+                ?: com.example.model.activeReadingComic(
+                    sessionSnapshot.state.comics, sessionSnapshot.state.profile.activeReadingComicId
+                )?.id ?: return@withContext null
+            val updated = storage.updateWidgetComic(ownerUid, revision, targetId, delta) ?: return@withContext null
+            if (storage.currentAuthRevision() != revision) return@withContext null
             QuadrinheiroWidgetsSync.bumpInMemoryRevision()
             QuadrinheiroWidgetStateBus.notifyExternalStateChanged()
-
-            // Sincroniza em segundo plano com o Firestore sem bloquear o refresh imediato do widget
-            val entryToSync = updatedEntry
-            val session = storage.loadAuthSession()
-            if (session != null && session.uid == ownerUid && !session.isGuest && entryToSync != null) {
-                QuadrinheiroWidgetsSync.widgetScope.launch {
-                    runCatching {
-                        val repo = QuadrinheiroCloudRepository(appCtx)
-                        repo.saveComic(ownerUid, entryToSync)
-                        storage.markComicsSynced(setOf(entryToSync.id), nowMs, ownerUid)
-                    }
-                }
-            }
-
-            updatedEntry
+            if (ownerUid != "guest_local") QuadrinheiroSyncWorker.enqueueDirtySync(appCtx, ownerUid)
+            updated
         }
     }
 

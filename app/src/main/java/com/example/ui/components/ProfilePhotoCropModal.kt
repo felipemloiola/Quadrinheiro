@@ -1,5 +1,10 @@
 package com.example.ui.components
 
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateCentroid
@@ -7,10 +12,13 @@ import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.VectorConverter
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 import android.content.Context
 import android.graphics.Bitmap
@@ -18,6 +26,7 @@ import android.graphics.BitmapFactory
 import android.graphics.Canvas as AndroidCanvas
 import android.graphics.Matrix
 import android.graphics.Paint
+import android.media.ExifInterface
 import android.net.Uri
 import android.util.Base64
 import androidx.compose.foundation.Canvas
@@ -28,26 +37,18 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Replay
+import androidx.compose.foundation.shape.CircleShape
+import com.kyant.shapes.ContinuousCapsule
+import com.example.ui.theme.LocalIOS27Theme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -56,7 +57,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.BlendMode
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.PathEffect
@@ -71,14 +71,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import com.example.ui.theme.LocalAppleMaterials
 import com.example.ui.theme.SpaceGroteskTabularFamily
-import com.kyant.backdrop.backdrops.layerBackdrop
-import com.kyant.backdrop.backdrops.rememberLayerBackdrop
-import com.kyant.shapes.ContinuousCapsule
-import com.kyant.shapes.ContinuousRoundedRectangle
 import java.io.ByteArrayOutputStream
 import kotlin.math.max
 import kotlin.math.min
@@ -112,10 +106,43 @@ fun decodeAvatarBitmapFromUri(
             inSampleSize = sampleSize
             inPreferredConfig = Bitmap.Config.ARGB_8888
         }
-        context.contentResolver.openInputStream(uri)?.use { stream ->
+        val decoded = context.contentResolver.openInputStream(uri)?.use { stream ->
             com.example.data.SafeImageFormats.decodeStreamSafely(stream, decodeOptions)
+        } ?: return null
+        val orientation = try {
+            context.contentResolver.openInputStream(uri)?.use { stream ->
+                ExifInterface(stream).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+            } ?: ExifInterface.ORIENTATION_NORMAL
+        } catch (_: java.io.IOException) {
+            ExifInterface.ORIENTATION_NORMAL
         }
-    } catch (_: Throwable) {
+        val transform = Matrix().apply {
+            when (orientation) {
+                ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> setScale(-1f, 1f)
+                ExifInterface.ORIENTATION_ROTATE_180 -> setRotate(180f)
+                ExifInterface.ORIENTATION_FLIP_VERTICAL -> setScale(1f, -1f)
+                ExifInterface.ORIENTATION_TRANSPOSE -> {
+                    setRotate(90f)
+                    postScale(-1f, 1f)
+                }
+                ExifInterface.ORIENTATION_ROTATE_90 -> setRotate(90f)
+                ExifInterface.ORIENTATION_TRANSVERSE -> {
+                    setRotate(-90f)
+                    postScale(-1f, 1f)
+                }
+                ExifInterface.ORIENTATION_ROTATE_270 -> setRotate(-90f)
+            }
+        }
+        if (transform.isIdentity) decoded else {
+            try {
+                Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, transform, true)
+            } finally {
+                decoded.recycle()
+            }
+        }
+    } catch (_: java.io.IOException) {
+        null
+    } catch (_: SecurityException) {
         null
     }
 }
@@ -160,11 +187,14 @@ fun renderCroppedAvatarBase64(
         postTranslate(outputSizePx / 2f, outputSizePx / 2f)
     }
 
-    canvas.drawBitmap(source, matrix, paint)
-
-    val baos = ByteArrayOutputStream()
-    outputBitmap.compress(Bitmap.CompressFormat.JPEG, 86, baos)
-    return "data:image/jpeg;base64," + Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
+    try {
+        canvas.drawBitmap(source, matrix, paint)
+        val baos = ByteArrayOutputStream()
+        check(outputBitmap.compress(Bitmap.CompressFormat.JPEG, 86, baos))
+        return "data:image/jpeg;base64," + Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
+    } finally {
+        outputBitmap.recycle()
+    }
 }
 
 internal fun zoomAroundCentroid(
@@ -175,7 +205,9 @@ internal fun zoomAroundCentroid(
 fun ProfilePhotoCropModal(
     bitmap: Bitmap,
     onDismiss: () -> Unit,
-    onConfirmCrop: (String) -> Unit
+    onConfirmCrop: (String) -> Unit,
+    savingResult: Boolean = false,
+    storageError: String? = null
 ) {
     val mat = LocalAppleMaterials.current
     val s = mat.scheme
@@ -184,11 +216,14 @@ fun ProfilePhotoCropModal(
     var settleJob by remember { mutableStateOf<Job?>(null) }
     val imageBitmap = remember(bitmap) { bitmap.asImageBitmap() }
 
-    var userZoom by remember(bitmap) { mutableFloatStateOf(1f) }
-    var panOffset by remember(bitmap) { mutableStateOf(Offset.Zero) }
+    val framing = rememberProfileCropFraming()
     var viewportSize by remember { mutableStateOf(IntSize.Zero) }
+    var rendering by remember { mutableStateOf(false) }
+    var error by rememberSaveable { mutableStateOf<String?>(null) }
+    val busy = rendering || savingResult
 
-    val viewportSidePx = min(viewportSize.width, viewportSize.height).toFloat().coerceAtLeast(1f)
+    val viewportSide = min(viewportSize.width, viewportSize.height)
+    val viewportSidePx = viewportSide.toFloat().coerceAtLeast(1f)
     // Raio do círculo de prévia ocupa 82% da área útil do visor
     val circleRadiusPx = viewportSidePx * 0.41f
     val circleDiameterPx = circleRadiusPx * 2f
@@ -196,311 +231,309 @@ fun ProfilePhotoCropModal(
     val srcW = bitmap.width.toFloat().coerceAtLeast(1f)
     val srcH = bitmap.height.toFloat().coerceAtLeast(1f)
     val baseScale = max(circleDiameterPx / srcW, circleDiameterPx / srcH)
-    val viewportShape = remember { ContinuousRoundedRectangle(28.dp) }
-    val modalBackdrop = rememberLayerBackdrop()
 
-    fun clampOffset(candidate: Offset, zoom: Float): Offset {
+    fun positionLimit(zoom: Float): Offset {
         val scaledW = srcW * baseScale * zoom
         val scaledH = srcH * baseScale * zoom
         val maxDx = max(0f, (scaledW - circleDiameterPx) / 2f)
         val maxDy = max(0f, (scaledH - circleDiameterPx) / 2f)
-        return Offset(
-            x = candidate.x.coerceIn(-maxDx, maxDx),
-            y = candidate.y.coerceIn(-maxDy, maxDy)
-        )
+        return Offset(maxDx, maxDy)
+    }
+    fun clampOffset(candidate: Offset, zoom: Float): Offset = positionLimit(zoom).let {
+        Offset(candidate.x.coerceIn(-it.x, it.x), candidate.y.coerceIn(-it.y, it.y))
     }
 
-    val settings = com.example.ui.theme.LocalAppSettings.current
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(
-            usePlatformDefaultWidth = false,
-            decorFitsSystemWindows = false
-        )
-    ) {
-        Box(
-            modifier = Modifier.fillMaxSize(),
-            contentAlignment = Alignment.Center
+    val theme = LocalIOS27Theme.current
+    CurationSheet("Ajustar foto do perfil", onDismiss, busy = busy, compact = true, glass = false, editorialHeader = true) {
+        Column(
+            modifier = Modifier.align(Alignment.CenterHorizontally).widthIn(max = 460.dp)
+                .fillMaxWidth().weight(1f, fill = false).background(theme.bgPrimary)
+                .verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            // Visor interativo com gestos de pinça/arraste + máscara circular de prévia
             Box(
                 modifier = Modifier
-                    .fillMaxSize()
-                    .layerBackdrop(modalBackdrop)
-                    .background(
-                        if (settings.reduceTransparency) {
-                            Brush.verticalGradient(listOf(Color(0xFF0B0C10), Color(0xFF0B0C10)))
-                        } else {
-                            Brush.verticalGradient(
-                                listOf(
-                                    Color(0xF20B0C10),
-                                    s.accentColor.copy(alpha = 0.14f),
-                                    Color(0xF50B0C10)
-                                )
-                            )
-                        }
-                    )
-            )
-
-            CompositionLocalProvider(LocalLiquidGlassBackdrop provides modalBackdrop) {
-                Column(
-                    modifier = Modifier
-                        .windowInsetsPadding(WindowInsets.systemBars)
-                        .padding(horizontal = 20.dp, vertical = 16.dp)
-                        .fillMaxWidth()
-                        .widthIn(max = 460.dp)
-                        .verticalScroll(rememberScrollState()),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(16.dp)
-                ) {
-                    // Header
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Ajustar Foto de Perfil",
-                                fontSize = 20.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = Color.White,
-                                modifier = Modifier.semantics { heading() }
-                            )
-                            Text(
-                                text = "Arraste, dê zoom ou use os botões abaixo",
-                                fontSize = 12.sp,
-                                color = Color.White.copy(alpha = 0.78f)
-                            )
-                        }
-
-                        LiquidGlassPillButton(
-                            text = "Centralizar",
-                            onClick = {
-                                userZoom = 1f
-                                panOffset = Offset.Zero
-                            },
-                            leadingIcon = Icons.Default.Replay,
-                            onDarkScrim = true,
-                            modifier = Modifier.testTag("reset_crop_avatar_button")
-                        )
-                    }
-
-                    // Visor interativo com gestos de pinça/arraste + máscara circular de prévia
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .aspectRatio(1f)
-                            .clip(viewportShape)
-                            .background(Color(0xFF14161D))
-                            .border(1.dp, Color.White.copy(alpha = 0.18f), viewportShape)
-                            .onSizeChanged { viewportSize = it }
-                            .pointerInput(bitmap, viewportSidePx, motion.reduced) {
-                                awaitEachGesture {
-                                    awaitFirstDown(requireUnconsumed = false)
-                                    settleJob?.cancel()
-                                    var totalPan = Offset.Zero
-                                    var totalZoom = 1f
-                                    var claimed = false
-                                    try {
-                                        while (true) {
-                                            val event = awaitPointerEvent()
-                                            if (event.changes.none { it.pressed } || event.changes.any { it.isConsumed }) break
-                                            val zoom = event.calculateZoom()
-                                            val pan = event.calculatePan()
-                                            val centroid = event.calculateCentroid(useCurrent = false)
-                                            totalPan += pan
-                                            totalZoom *= zoom
-                                            if (!claimed) claimed = totalPan.getDistance() > viewConfiguration.touchSlop ||
-                                                kotlin.math.abs(1f - totalZoom) * viewportSidePx > viewConfiguration.touchSlop
-                                            if (claimed) {
-                                                val nextZoom = (userZoom * zoom).coerceIn(1f, 4f)
-                                                val center = Offset(viewportSidePx / 2f, viewportSidePx / 2f)
-                                                val candidate = zoomAroundCentroid(panOffset, centroid - center, pan, userZoom, nextZoom)
-                                                val clamped = clampOffset(candidate, nextZoom)
-                                                val excess = candidate - clamped
-                                                panOffset = clamped + Offset(
-                                                    sheetResistance(-kotlin.math.abs(excess.x), viewportSidePx) * -kotlin.math.sign(excess.x),
-                                                    sheetResistance(-kotlin.math.abs(excess.y), viewportSidePx) * -kotlin.math.sign(excess.y)
-                                                )
-                                                userZoom = nextZoom
-                                                event.changes.forEach { it.consume() }
-                                            }
-                                        }
-                                    } finally {
-                                        val target = clampOffset(panOffset, userZoom)
-                                        settleJob = scope.launch {
-                                            val animation = Animatable(panOffset, Offset.VectorConverter)
-                                            if (motion.reduced) panOffset = target
-                                            else animation.animateTo(target, motion.spring(dampingRatio = 1f, stiffness = 500f)) {
-                                                panOffset = value
-                                            }
+                    .fillMaxWidth()
+                    .aspectRatio(1f)
+                    .curationPickerCard()
+                    .onSizeChanged { viewportSize = it }
+                    .pointerInput(bitmap, viewportSidePx, motion.reduced, busy) {
+                        if (busy) return@pointerInput
+                        awaitEachGesture {
+                            awaitFirstDown(requireUnconsumed = false)
+                            settleJob?.cancel()
+                            var totalPan = Offset.Zero
+                            var totalZoom = 1f
+                            var claimed = false
+                            try {
+                                while (true) {
+                                    val event = awaitPointerEvent()
+                                    if (event.changes.none { it.pressed } || event.changes.any { it.isConsumed }) break
+                                    val zoom = event.calculateZoom()
+                                    val pan = event.calculatePan()
+                                    val centroid = event.calculateCentroid(useCurrent = false)
+                                    totalPan += pan
+                                    totalZoom *= zoom
+                                    if (!claimed) claimed = totalPan.getDistance() > viewConfiguration.touchSlop ||
+                                        kotlin.math.abs(1f - totalZoom) * viewportSidePx > viewConfiguration.touchSlop
+                                    if (claimed) {
+                                        val nextZoom = (framing.zoom * zoom).coerceIn(1f, 4f)
+                                        val center = Offset(viewportSidePx / 2f, viewportSidePx / 2f)
+                                        val candidate = zoomAroundCentroid(framing.offset(viewportSide), centroid - center, pan, framing.zoom, nextZoom)
+                                        val clamped = clampOffset(candidate, nextZoom)
+                                        val excess = candidate - clamped
+                                        val resistance = if (motion.reduced) Offset.Zero else Offset(
+                                            sheetResistance(-kotlin.math.abs(excess.x), viewportSidePx) * -kotlin.math.sign(excess.x),
+                                            sheetResistance(-kotlin.math.abs(excess.y), viewportSidePx) * -kotlin.math.sign(excess.y)
+                                        )
+                                        framing.move(clamped + resistance, viewportSide)
+                                        framing.zoom = nextZoom
+                                        event.changes.forEach { it.consume() }
+                                    }
+                                }
+                            } finally {
+                                val previous = framing.offset(viewportSide)
+                                val target = clampOffset(previous, framing.zoom)
+                                if (previous != target) {
+                                    settleJob = scope.launch {
+                                        val animation = Animatable(previous, Offset.VectorConverter)
+                                        if (motion.reduced) framing.move(target, viewportSide)
+                                        else animation.animateTo(target, motion.spring(dampingRatio = 1f, stiffness = 500f)) {
+                                            framing.move(value, viewportSide)
                                         }
                                     }
                                 }
                             }
-                            .testTag("avatar_crop_viewport"),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        val fitScale = min(viewportSidePx / srcW, viewportSidePx / srcH).coerceAtLeast(0.0001f)
-                        val relativeScale = (baseScale * userZoom) / fitScale
-
-                        Image(
-                            bitmap = imageBitmap,
-                            contentDescription = "Foto selecionada para recorte",
-                            contentScale = ContentScale.Fit,
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .graphicsLayer {
-                                    scaleX = relativeScale
-                                    scaleY = relativeScale
-                                    translationX = panOffset.x
-                                    translationY = panOffset.y
-                                }
-                        )
-
-                        // Máscara escura externa com recorte circular transparente (BlendMode.Clear) + anel de prévia
-                        Canvas(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .graphicsLayer {
-                                    compositingStrategy = CompositingStrategy.Offscreen
-                                }
-                        ) {
-                            val canvasCenter = Offset(size.width / 2f, size.height / 2f)
-                            val r = min(size.width, size.height) * 0.41f
-
-                            // Escurece a área fora do círculo mantendo contexto visual
-                            drawRect(color = Color.Black.copy(alpha = 0.62f))
-
-                            // Abre o círculo de prévia transparente
-                            drawCircle(
-                                color = Color.Transparent,
-                                radius = r,
-                                center = canvasCenter,
-                                blendMode = BlendMode.Clear
-                            )
-
-                            // Grades sutis de auxílio dentro do círculo
-                            val gridColor = Color.White.copy(alpha = 0.16f)
-                            val third = (r * 2f) / 3f
-                            val left = canvasCenter.x - r
-                            val top = canvasCenter.y - r
-                            for (i in 1..2) {
-                                val x = left + third * i
-                                val y = top + third * i
-                                drawLine(
-                                    color = gridColor,
-                                    start = Offset(x, canvasCenter.y - r * 0.86f),
-                                    end = Offset(x, canvasCenter.y + r * 0.86f),
-                                    strokeWidth = 1.dp.toPx()
-                                )
-                                drawLine(
-                                    color = gridColor,
-                                    start = Offset(canvasCenter.x - r * 0.86f, y),
-                                    end = Offset(canvasCenter.x + r * 0.86f, y),
-                                    strokeWidth = 1.dp.toPx()
-                                )
-                            }
-
-                            // Anel principal do círculo de prévia
-                            drawCircle(
-                                color = Color.White.copy(alpha = 0.90f),
-                                radius = r,
-                                center = canvasCenter,
-                                style = Stroke(width = 2.2.dp.toPx())
-                            )
-
-                            // Anel tracejado interno sutil
-                            drawCircle(
-                                color = s.accentColor.copy(alpha = 0.55f),
-                                radius = r - 4.dp.toPx(),
-                                center = canvasCenter,
-                                style = Stroke(
-                                    width = 1.dp.toPx(),
-                                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 10f), 0f)
-                                )
-                            )
-                        }
-
-                        // Selo informativo na base do visor
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.BottomCenter)
-                                .padding(bottom = 12.dp)
-                                .clip(ContinuousCapsule)
-                                .background(Color.Black.copy(alpha = 0.64f), ContinuousCapsule)
-                                .border(0.6.dp, Color.White.copy(alpha = 0.22f), ContinuousCapsule)
-                                .padding(horizontal = 12.dp, vertical = 5.dp)
-                        ) {
-                            Text(
-                                text = "Círculo de prévia • ${(userZoom * 100).roundToInt()}%",
-                                fontSize = 11.sp,
-                                fontFamily = SpaceGroteskTabularFamily,
-                                fontWeight = FontWeight.SemiBold,
-                                color = Color.White.copy(alpha = 0.92f)
-                            )
                         }
                     }
+                    .testTag("avatar_crop_viewport"),
+                contentAlignment = Alignment.Center
+            ) {
+                val fitScale = min(viewportSidePx / srcW, viewportSidePx / srcH).coerceAtLeast(0.0001f)
 
-                    // Controles acessíveis de Zoom e Enquadramento (TalkBack / Teclado / Toque)
-                    CropPositionControls(
-                        zoom = userZoom,
-                        zoomRange = 1f..4f,
-                        onZoomChange = { nextZoom ->
-                            val clampedZoom = nextZoom.coerceIn(1f, 4f)
-                            userZoom = clampedZoom
-                            panOffset = clampOffset(panOffset, clampedZoom)
-                        },
-                        onNudge = { dxFrac, dyFrac ->
-                            val step = viewportSidePx * 0.12f
-                            panOffset = clampOffset(
-                                Offset(panOffset.x + step * (dxFrac / 0.12f), panOffset.y + step * (dyFrac / 0.12f)),
-                                userZoom
-                            )
-                        },
-                        onReset = {
-                            userZoom = 1f
-                            panOffset = Offset.Zero
-                        },
-                        onDarkScrim = true,
-                        zoomSliderTag = "avatar_zoom_slider"
+                Image(
+                    bitmap = imageBitmap,
+                    contentDescription = "Foto selecionada para recorte",
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            val relativeScale = (baseScale * framing.zoom) / fitScale
+                            val panOffset = framing.offset(viewportSide)
+                            scaleX = relativeScale
+                            scaleY = relativeScale
+                            translationX = panOffset.x
+                            translationY = panOffset.y
+                        }
+                )
+
+                // Máscara escura externa com recorte circular transparente (BlendMode.Clear) + anel de prévia
+                Canvas(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            compositingStrategy = CompositingStrategy.Offscreen
+                        }
+                ) {
+                    val canvasCenter = Offset(size.width / 2f, size.height / 2f)
+                    val r = min(size.width, size.height) * 0.41f
+
+                    // Escurece a área fora do círculo mantendo contexto visual
+                    drawRect(color = Color.Black.copy(alpha = 0.62f))
+
+                    // Abre o círculo de prévia transparente
+                    drawCircle(
+                        color = Color.Transparent,
+                        radius = r,
+                        center = canvasCenter,
+                        blendMode = BlendMode.Clear
                     )
 
-                    // Botões de Ação: Cancelar e Salvar Foto
+                    // Grades sutis de auxílio dentro do círculo
+                    val gridColor = Color.White.copy(alpha = 0.16f)
+                    val third = (r * 2f) / 3f
+                    val left = canvasCenter.x - r
+                    val top = canvasCenter.y - r
+                    for (i in 1..2) {
+                        val x = left + third * i
+                        val y = top + third * i
+                        drawLine(
+                            color = gridColor,
+                            start = Offset(x, canvasCenter.y - r * 0.86f),
+                            end = Offset(x, canvasCenter.y + r * 0.86f),
+                            strokeWidth = 1.dp.toPx()
+                        )
+                        drawLine(
+                            color = gridColor,
+                            start = Offset(canvasCenter.x - r * 0.86f, y),
+                            end = Offset(canvasCenter.x + r * 0.86f, y),
+                            strokeWidth = 1.dp.toPx()
+                        )
+                    }
+
+                    // Anel principal do círculo de prévia
+                    drawCircle(
+                        color = Color.White.copy(alpha = 0.90f),
+                        radius = r,
+                        center = canvasCenter,
+                        style = Stroke(width = 2.2.dp.toPx())
+                    )
+
+                    // Anel tracejado interno sutil
+                    drawCircle(
+                        color = s.accentColor.copy(alpha = 0.55f),
+                        radius = r - 4.dp.toPx(),
+                        center = canvasCenter,
+                        style = Stroke(
+                            width = 1.dp.toPx(),
+                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 10f), 0f)
+                        )
+                    )
+                }
+
+                // Selo informativo na base do visor
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 12.dp)
+                        .clip(ContinuousCapsule)
+                        .background(Color.Black.copy(alpha = 0.65f))
+                        .border(0.6.dp, Color.White.copy(alpha = 0.20f), ContinuousCapsule)
+                        .padding(horizontal = 12.dp, vertical = 5.dp)
+                ) {
+                    Text(
+                        text = "Círculo de prévia • ${(framing.zoom * 100).roundToInt()}%",
+                        fontSize = 11.sp,
+                        fontFamily = SpaceGroteskTabularFamily,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White.copy(alpha = 0.92f)
+                    )
+                }
+            }
+
+            Text("Arraste e dê zoom para enquadrar no círculo", color = theme.textSecondary)
+
+            // Controle deslizante de Zoom + Miniatura real da prévia circular
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .curationPickerCard()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                // Miniatura ao vivo do avatar circular final
+                Box(
+                    modifier = Modifier
+                        .size(52.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFF1A1B20))
+                        .border(1.5.dp, s.accentColor, CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    val miniSidePx = 52f
+                    val ratio = if (circleDiameterPx > 0f) miniSidePx / circleDiameterPx else 1f
+                    val fitScale = min(viewportSidePx / srcW, viewportSidePx / srcH).coerceAtLeast(0.0001f)
+                    val viewportToCircleRatio = if (circleDiameterPx > 0f) viewportSidePx / circleDiameterPx else 1f
+
+                    Image(
+                        bitmap = imageBitmap,
+                        contentDescription = "Mini prévia circular",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                val relativeScale = (baseScale * framing.zoom) / fitScale
+                                val panOffset = framing.offset(viewportSide)
+                                scaleX = relativeScale * viewportToCircleRatio
+                                scaleY = relativeScale * viewportToCircleRatio
+                                translationX = panOffset.x * ratio * density
+                                translationY = panOffset.y * ratio * density
+                            }
+                    )
+                }
+
+                Column(modifier = Modifier.weight(1f)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        LiquidGlassPillButton(
-                            text = "Cancelar",
-                            onClick = onDismiss,
-                            leadingIcon = Icons.Default.Close,
-                            onDarkScrim = true,
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("cancel_crop_avatar_button")
+                        Text(
+                            text = "Zoom da foto",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = theme.textPrimary
                         )
+                        Text(
+                            text = String.format(java.util.Locale.US, "%.1fx", framing.zoom),
+                            fontSize = 12.sp,
+                            fontFamily = SpaceGroteskTabularFamily,
+                            fontWeight = FontWeight.Bold,
+                            color = s.accentColor
+                        )
+                    }
+                    AppleSlider(
+                        value = framing.zoom,
+                        onValueChange = { nextZoom ->
+                            settleJob?.cancel()
+                            val clampedZoom = nextZoom.coerceIn(1f, 4f)
+                            framing.zoom = clampedZoom
+                            framing.move(clampOffset(framing.offset(viewportSide), clampedZoom), viewportSide)
+                        },
+                        valueRange = 1f..4f,
+                        enabled = !busy,
+                        activeTrackColor = s.accentColor,
+                        controlModifier = Modifier
+                            .semantics { contentDescription = "Zoom da foto" }
+                            .testTag("avatar_zoom_slider")
+                    )
+                }
+            }
 
-                        LiquidGlassPillButton(
-                            text = "Salvar Foto",
-                            onClick = {
-                                val croppedB64 = renderCroppedAvatarBase64(
-                                    source = bitmap,
-                                    viewportSizePx = viewportSidePx,
-                                    circleRadiusPx = circleRadiusPx,
-                                    userZoom = userZoom,
-                                    panOffset = panOffset,
-                                    outputSizePx = 240
-                                )
-                                onConfirmCrop(croppedB64)
-                            },
-                            emphasized = true,
-                            leadingIcon = Icons.Default.Check,
-                            modifier = Modifier
-                                .weight(1.25f)
-                                .testTag("confirm_crop_avatar_button")
-                        )
+            CropPositionControls(framing.offset(viewportSide), positionLimit(framing.zoom), {
+                settleJob?.cancel()
+                framing.move(it, viewportSide)
+            }, theme.textPrimary, enabled = !busy)
+        }
+        Column(Modifier.fillMaxWidth().background(theme.bgPrimary).padding(horizontal = 16.dp)) {
+            ProfileCropActions(
+                label = "Usar foto",
+                tag = "confirm_crop_avatar_button",
+                canConfirm = viewportSide > 0,
+                busy = busy,
+                error = storageError ?: error,
+                onReset = {
+                    settleJob?.cancel()
+                    framing.reset()
+                },
+                onCancel = onDismiss,
+                resetTag = "reset_crop_avatar_button",
+                cancelTag = "cancel_crop_avatar_button"
+            ) {
+                if (rendering || savingResult) return@ProfileCropActions
+                settleJob?.cancel()
+                val zoom = framing.zoom
+                val pan = clampOffset(framing.offset(viewportSide), zoom)
+                framing.move(pan, viewportSide)
+                rendering = true
+                error = null
+                scope.launch {
+                    try {
+                        val cropped = withContext(Dispatchers.Default) {
+                            renderCroppedAvatarBase64(bitmap, viewportSidePx, circleRadiusPx, zoom, pan)
+                        }
+                        onConfirmCrop(cropped)
+                    } catch (cancel: CancellationException) {
+                        throw cancel
+                    } catch (_: Exception) {
+                        error = "Não foi possível preparar a foto. Tente novamente."
+                    } catch (_: OutOfMemoryError) {
+                        error = "Não foi possível preparar a foto. Escolha outra imagem."
+                    } finally {
+                        rendering = false
                     }
                 }
             }

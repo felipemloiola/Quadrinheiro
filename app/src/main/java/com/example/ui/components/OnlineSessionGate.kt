@@ -3,35 +3,33 @@ package com.example.ui.components
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.CloudOff
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.*
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.OnlineSession
+import com.example.ui.theme.LocalAppSettings
+import com.example.ui.theme.LocalIOS27Theme
+import com.example.ui.theme.QuadrinheiroTheme
+import com.kyant.backdrop.backdrops.layerBackdrop
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
+import com.kyant.shapes.ContinuousRoundedRectangle
 
 @Composable
 internal fun OnlineSessionGate(content: @Composable () -> Unit) {
@@ -52,88 +50,82 @@ internal fun OnlineSessionGate(content: @Composable () -> Unit) {
     }
     val focus = LocalFocusManager.current
     LaunchedEffect(connected) {
-        if (connected) started = true else focus.clearFocus(force = true)
+        if(connected) started=true else focus.clearFocus(force=true)
     }
     Box(Modifier.fillMaxSize()) {
-        if (started) Box(if (connected) Modifier else Modifier.clearAndSetSemantics {}) { content() }
-        if (!connected) {
-            OnlineGateOfflineOverlay(
-                onRetry = { connected = OnlineSession.isConnected(context) }
-            )
+      if(started) Box(if(connected) Modifier else Modifier.clearAndSetSemantics {}) { content() }
+      if (!connected) {
+        val systemDark = isSystemInDarkTheme()
+        val parentSettings = LocalAppSettings.current
+        val resolvedScheme = if (parentSettings.colorScheme == "system") {
+            if (systemDark) "dark" else "light"
+        } else {
+            parentSettings.colorScheme
+        }
+        QuadrinheiroTheme(settings = parentSettings.copy(colorScheme = resolvedScheme)) {
+            val theme = LocalIOS27Theme.current
+            val dark = com.example.ui.theme.LocalIsDarkTheme.current
+            val opaque = LocalAppSettings.current.reduceTransparency
+            val insetShape = ContinuousRoundedRectangle(26.dp)
+            val gateBackdrop = rememberLayerBackdrop()
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent().changes.forEach { it.consume() } } }
+            ) {
+                Box(
+                    Modifier
+                        .matchParentSize()
+                        .layerBackdrop(gateBackdrop, reuseRecordedContent = true)
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(
+                                    if (dark) Color(0xFF0A0A0E) else Color(0xFFF2F2F7),
+                                    if (dark) Color(0xFF14141C) else Color(0xFFE6E9F2)
+                                )
+                            )
+                        )
+                ) {
+                    Canvas(Modifier.fillMaxSize()) {
+                        drawCircle(
+                            color = theme.accent.copy(alpha = if (dark) 0.18f else 0.12f),
+                            radius = size.maxDimension * 0.52f,
+                            center = Offset(size.width * 0.28f, size.height * 0.24f)
+                        )
+                        drawCircle(
+                            color = theme.accentSecondary.copy(alpha = if (dark) 0.14f else 0.10f),
+                            radius = size.maxDimension * 0.45f,
+                            center = Offset(size.width * 0.78f, size.height * 0.74f)
+                        )
+                    }
+                }
+                CompositionLocalProvider(LocalLiquidGlassBackdrop provides gateBackdrop) {
+                    Box(
+                        Modifier
+                            .fillMaxSize()
+                            .safeDrawingPadding()
+                            .padding(28.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(
+                            Modifier
+                                .widthIn(max = 420.dp)
+                                .fillMaxWidth()
+                                .then(
+                                    if (opaque) Modifier.contentMaterialSurface(insetShape)
+                                    else Modifier.liquidGlass(shape = insetShape, surfaceAlpha = if (dark) 0.78f else 0.74f)
+                                )
+                                .semantics { liveRegion = LiveRegionMode.Polite }
+                                .padding(24.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Text("Sem conexão", color = theme.textPrimary, fontSize = 24.sp)
+                            Text("Conecte-se à internet para usar o Quadrinheiro.", color = theme.textSecondary)
+                        }
+                    }
+                }
+            }
         }
     }
-}
-
-@Composable
-internal fun OnlineGateOfflineOverlay(
-    onRetry: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val dark = isSystemInDarkTheme()
-    val bg = if (dark) Color(0xFF0A0A0D) else Color(0xFFF2F2F7)
-    val cardBg = if (dark) Color(0xFF1A1B22) else Color.White
-    val primaryText = if (dark) Color.White else Color(0xFF111318)
-    val secondaryText = if (dark) Color(0xFFD1D5DB) else Color(0xFF374151)
-    val accent = if (dark) Color(0xFF60A5FA) else Color(0xFF0066CC)
-
-    Column(
-        modifier
-            .fillMaxSize()
-            .background(bg)
-            .pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent().changes.forEach { it.consume() } } }
-            .safeDrawingPadding()
-            .verticalScroll(rememberScrollState())
-            .padding(28.dp)
-            .testTag("online_session_gate_offline"),
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Box(
-            modifier = Modifier
-                .size(80.dp)
-                .clip(CircleShape)
-                .background(cardBg)
-                .border(1.dp, accent.copy(alpha = 0.35f), CircleShape),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.CloudOff,
-                contentDescription = null,
-                tint = accent,
-                modifier = Modifier.size(36.dp)
-            )
-        }
-        Spacer(Modifier.height(20.dp))
-        Text(
-            text = "Sem conexão",
-            color = primaryText,
-            fontSize = 24.sp,
-            fontWeight = FontWeight.Bold,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.semantics {
-                heading()
-                liveRegion = LiveRegionMode.Polite
-            }
-        )
-        Spacer(Modifier.height(10.dp))
-        Text(
-            text = "Conecte-se à internet para usar o Quadrinheiro.",
-            color = secondaryText,
-            fontSize = 15.sp,
-            lineHeight = 22.sp,
-            textAlign = TextAlign.Center
-        )
-        Spacer(Modifier.height(24.dp))
-        Button(
-            onClick = onRetry,
-            shape = RoundedCornerShape(999.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = Color.White),
-            modifier = Modifier
-                .widthIn(min = 200.dp)
-                .heightIn(min = 48.dp)
-                .testTag("online_gate_retry_button")
-        ) {
-            Text("Tentar novamente", fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
-        }
     }
 }
