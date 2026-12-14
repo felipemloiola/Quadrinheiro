@@ -28,12 +28,33 @@ class PrivateCurationRulesTest : FirestoreEmulatorTestBase() {
     }
     @Test fun forgedAndUnpairedPublicationCannotBeWritten() = runBlocking {
         val uid=signInTestUser();val id="12345678-1234-1234-1234-123456789abc"
-        val public=db.document("publicLists/${uid}_$id")
-        val data=mapOf("ownerId" to uid,"listId" to id,"revision" to 1L,"published" to true,"payload" to "{}","updatedAt" to FieldValue.serverTimestamp())
-        assertTrue(runCatching {public.set(data).await()}.isFailure)
-        assertTrue(runCatching {public.set(data+("ownerId" to "other")).await()}.isFailure)
-        auth.signOut()
-        assertTrue(runCatching {public.set(data).await()}.isFailure)
+        val token = requireNotNull(auth.currentUser!!.getIdToken(false).await().token)
+        // A denied write must return PERMISSION_DENIED. Avoid queued SDK writes across sign-out.
+        fun assertDenied(owner: String, bearer: String?) {
+            val root = "http://$EMULATOR_HOST:$FIRESTORE_PORT/v1/projects/$PROJECT_ID/databases/$databaseId"
+            val name = "projects/$PROJECT_ID/databases/$databaseId/documents/publicLists/${uid}_$id"
+            val body = """{"writes":[{"update":{"name":"$name","fields":{
+                "ownerId":{"stringValue":"$owner"},"listId":{"stringValue":"$id"},
+                "revision":{"integerValue":"1"},"published":{"booleanValue":true},"payload":{"stringValue":"{}"}
+            }},"updateTransforms":[{"fieldPath":"updatedAt","setToServerValue":"REQUEST_TIME"}]}]}"""
+            val conn = java.net.URL("$root/documents:commit").openConnection() as java.net.HttpURLConnection
+            try {
+                conn.connectTimeout = 5000
+                conn.readTimeout = 10000
+                conn.requestMethod = "POST"
+                conn.doOutput = true
+                conn.setRequestProperty("Content-Type", "application/json")
+                if (bearer != null) conn.setRequestProperty("Authorization", "Bearer $bearer")
+                conn.outputStream.use { it.write(body.toByteArray()) }
+                assertEquals(403, conn.responseCode)
+                assertTrue(conn.errorStream.bufferedReader().use { it.readText() }.contains("PERMISSION_DENIED"))
+            } finally {
+                conn.disconnect()
+            }
+        }
+        assertDenied(uid, token)
+        assertDenied("other", token)
+        assertDenied(uid, null)
     }
     @Test fun malformedPublicEntryCannotBreakTheWholeFeed() = runBlocking {
         val uid=signInTestUser();val id="12345678-1234-1234-1234-123456789abc"
